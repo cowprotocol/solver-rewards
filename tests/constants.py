@@ -6,7 +6,6 @@ ALL_NETWORKS = [
     "avalanche",
     "polygon",
     "bnb",
-    "linea",
     "plasma",
     "ink",
     "robinhood",

@@ -26,7 +26,6 @@ def test_config_serializes(network, monkeypatch):
             | Network.AVALANCHE
             | Network.POLYGON
             | Network.BNB
-            | Network.LINEA
             | Network.PLASMA
             | Network.INK
             | Network.ROBINHOOD
