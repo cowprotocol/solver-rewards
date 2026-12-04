@@ -67,12 +67,6 @@ CHAINS: dict[str, ChainConfig] = {
             "bnb", Network.BNB, "0x38", "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c"
         ),
         ChainConfig(
-            "linea",
-            Network.LINEA,
-            "0xe708",
-            "0xe5d7c2a44ffddf6b295a15c148167daaaf5cf34f",
-        ),
-        ChainConfig(
             "plasma",
             Network.PLASMA,
             "0x2611",  # 9745

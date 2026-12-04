@@ -29,7 +29,6 @@ class Network(Enum):
     AVALANCHE = "avalanche"
     POLYGON = "polygon"
     GNOSIS = "gnosis"
-    LINEA = "linea"
     PLASMA = "plasma"
     INK = "ink"
     ROBINHOOD = "robinhood"
@@ -71,9 +70,6 @@ class RewardConfig:
             case Network.BNB:
                 quote_reward_cow = 6 * 10**18
                 quote_reward_cap_native = 1 * 10**15
-            case Network.LINEA:
-                quote_reward_cow = 6 * 10**18
-                quote_reward_cap_native = 3 * 10**13
             case Network.PLASMA:
                 quote_reward_cow = 6 * 10**18
                 quote_reward_cap_native = 6 * 10**17
@@ -136,10 +132,6 @@ class ProtocolFeeConfig:
                     "0x22af3D38E50ddedeb7C47f36faB321eC3Bb72A76"
                 )
             case Network.BNB:
-                protocol_fee_safe = Address(
-                    "0x22af3D38E50ddedeb7C47f36faB321eC3Bb72A76"
-                )
-            case Network.LINEA:
                 protocol_fee_safe = Address(
                     "0x22af3D38E50ddedeb7C47f36faB321eC3Bb72A76"
                 )
@@ -220,8 +212,6 @@ class OrderbookConfig:
                 network_db_name = "polygon"
             case Network.BNB:
                 network_db_name = "bnb"
-            case Network.LINEA:
-                network_db_name = "linea"
             case Network.PLASMA:
                 network_db_name = "plasma"
             case Network.INK:
@@ -266,8 +256,6 @@ class DuneConfig:
                 dune_blockchain = "polygon"
             case Network.BNB:
                 dune_blockchain = "bnb"
-            case Network.LINEA:
-                dune_blockchain = "linea"
             case Network.PLASMA:
                 dune_blockchain = "plasma"
             case Network.INK:
@@ -452,22 +440,6 @@ class PaymentConfig:
                 min_native_token_transfer = 10**6
                 min_cow_transfer = 10**18  # 1 COW
 
-            case Network.LINEA:
-                payment_network = EthereumNetwork.LINEA
-                short_name = "linea"
-
-                cow_token_address = Address(  # dummy address
-                    "0x0000000000000000000000000000000000000006"
-                )
-                wrapped_native_token_address = Web3.to_checksum_address(  # wrapped ETH
-                    "0xe5d7c2a44ffddf6b295a15c148167daaaf5cf34f"
-                )
-                wrapped_eth_address = Address(  # real address
-                    "0xe5d7c2a44ffddf6b295a15c148167daaaf5cf34f"
-                )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
-
             case Network.PLASMA:
                 payment_network = EthereumNetwork.PLASMA_MAINNET
                 short_name = "plasma"
@@ -604,7 +576,6 @@ class OverdraftConfig:
                 | Network.AVALANCHE
                 | Network.POLYGON
                 | Network.BNB
-                | Network.LINEA
                 | Network.PLASMA
                 | Network.INK
                 | Network.ROBINHOOD
