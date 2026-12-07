@@ -621,4 +621,49 @@ class AccountingConfig:
         )
 
 
+@dataclass(frozen=True)
+class SolanaAccountingConfig:
+    """Configuration for Solana solver accounting.
+
+    Solana is deliberately not part of `Network`: it does not use any of the EVM machinery
+    (Safe multisends, overdraft contract, mainnet COW transfers), for now and adding it to
+    the enum would shift the default mainnet nonce modifiers of all other networks.
+
+    Currently, only slippage is paid out on Solana (no COW rewards, protocol/partner fees or
+    service fee). Payouts are written to a CSV file and executed manually.
+    """
+
+    # pylint: disable=too-many-instance-attributes
+
+    network_name: str
+    analytics_db_url: str
+    network_db_name: str
+    schema: str
+    table_name: str
+    environments: tuple[str, ...]
+    native_token_decimals: int
+    min_native_token_transfer: int
+    csv_output_dir: Path
+    slack_channel: str | None
+    slack_token: str | None
+
+    @staticmethod
+    def from_env() -> SolanaAccountingConfig:
+        """Initialize Solana accounting config from environment variables."""
+        project_root_dir = Path(__file__).parent.parent
+        return SolanaAccountingConfig(
+            network_name="solana",
+            analytics_db_url=os.environ.get("ANALYTICS_DB_URL", ""),
+            network_db_name="solana",
+            schema="dbt",
+            table_name="fct_solana_data_per_solver_and_accounting_period",
+            environments=("prod",),  # there is no staging (barn) database on Solana
+            native_token_decimals=9,  # amounts are in lamports
+            min_native_token_transfer=10**4,  # 0.00001 SOL
+            csv_output_dir=project_root_dir / Path("out"),
+            slack_channel=os.getenv("SLACK_CHANNEL", None),
+            slack_token=os.getenv("SLACK_TOKEN", None),
+        )
+
+
 web3 = Web3(Web3.HTTPProvider(NodeConfig.from_env().node_url))
