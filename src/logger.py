@@ -2,11 +2,13 @@
 
 import logging.config
 from logging import Logger
+from pathlib import Path
 
-from src.config import IOConfig
 from src.utils.print_store import PrintStore
 
-io_config = IOConfig.from_env()
+# Resolved directly (instead of via IOConfig) so that importing the logger does not
+# require NETWORK to be one of the EVM networks, e.g. for the Solana payout script.
+LOG_CONFIG_FILE = Path(__file__).parent.parent / Path("logging.conf")
 
 
 def set_log(name: str) -> Logger:
@@ -15,7 +17,7 @@ def set_log(name: str) -> Logger:
     log = logging.getLogger(name)
 
     logging.config.fileConfig(
-        fname=io_config.log_config_file.absolute(),
+        fname=LOG_CONFIG_FILE.absolute(),
         disable_existing_loggers=False,
     )
     return log
