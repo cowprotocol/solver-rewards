@@ -49,7 +49,8 @@ import argparse
 import csv
 import os
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from statistics import median
 from typing import Any, Callable, Optional, TypeVar
 
 # COW is deployed at the same address on every supported network.
@@ -71,6 +72,23 @@ NETWORKS = (
     "ink",
     "robinhood",
 )
+
+# Chain id per network (kept in sync with src.config.PaymentConfig.network, duplicated
+# for the same reason as NETWORKS). Used to check that --node-url is a node of --network
+# before outstanding overdrafts are read from it.
+CHAIN_IDS = {
+    "mainnet": 1,
+    "gnosis": 100,
+    "arbitrum": 42161,
+    "base": 8453,
+    "avalanche": 43114,
+    "polygon": 137,
+    "bnb": 56,
+    "linea": 59144,
+    "plasma": 9745,
+    "ink": 57073,
+    "robinhood": 4663,
+}
 
 # Wrapped native token per network (kept in sync with
 # src.config.PaymentConfig.wrapped_native_token_address, duplicated for the same reason as
@@ -120,7 +138,7 @@ def parse_amount(value: object) -> float:
 
 
 @dataclass(frozen=True)
-class DuneReward:
+class DuneReward:  # pylint: disable=too-many-instance-attributes
     """A single solver's reward data from the Dune export."""
 
     name: str
@@ -130,6 +148,10 @@ class DuneReward:
     native_token_transfer: float
     cow_transfer: float
     overdraft: float = 0.0
+    # The same reimbursement in the native token and in COW: their ratio is the
+    # exchange rate of the accounting period (see cow_per_native_from_rewards).
+    reimbursement_native_token: float = 0.0
+    reimbursement_cow: float = 0.0
 
     @property
     def solver_name(self) -> str:
@@ -154,6 +176,10 @@ class DuneReward:
             native_token_transfer=parse_amount(row.get("native_token_transfer")),
             cow_transfer=parse_amount(row.get("cow_transfer")),
             overdraft=parse_amount(row.get("overdraft")),
+            reimbursement_native_token=parse_amount(
+                row.get("reimbursement_native_token")
+            ),
+            reimbursement_cow=parse_amount(row.get("reimbursement_cow")),
         )
 
 
@@ -341,6 +367,73 @@ def amounts_match(actual: float, expected: float, tolerance: float) -> bool:
     return diff <= largest * tolerance
 
 
+def cow_per_native_from_rewards(rewards: list[DuneReward]) -> Optional[float]:
+    """The exchange rate of the accounting period, in COW per native token.
+
+    The Dune rewards give each reimbursement both in the native token and in COW.
+    The rate is the median of their ratios, or None if no row has both.
+    """
+    ratios = [
+        r.reimbursement_cow / r.reimbursement_native_token
+        for r in rewards
+        if r.reimbursement_native_token * r.reimbursement_cow > 0
+    ]
+    return median(ratios) if ratios else None
+
+
+def apply_overdraft_deductions(
+    rewards: list[DuneReward],
+    outstanding_overdrafts: dict[str, float],
+    cow_per_native: float,
+) -> tuple[list[DuneReward], dict[str, float]]:
+    """What the payout script is expected to do with overdrafts.
+
+    The overdraft of a solver is its outstanding overdraft (the balance in the
+    overdrafts contract, keyed by lower-case solver address, in native token units)
+    plus the overdraft of this period. The payout script withholds it from the COW
+    transfers of the solver: the quote reward first, then the solve reward, valued at
+    `cow_per_native`. Transfers below MIN_COW_TRANSFER are never sent, so nothing is
+    withheld from them. Nothing is withheld either if that would be less than
+    MIN_COW_TRANSFER or repay less than MIN_NATIVE_TRANSFER.
+
+    Returns the rewards with the reduced COW transfers and the part of this period's
+    overdraft that is still added to the contract, and the expected repayment
+    (`payOverdraft`) per solver address in native token units.
+    """
+    adjusted: list[DuneReward] = []
+    repayments: dict[str, float] = {}
+    for reward in rewards:
+        new_overdraft = max(0.0, -reward.overdraft)
+        owed = outstanding_overdrafts.get(reward.solver_address, 0.0) + new_overdraft
+        remaining = owed
+        left = []
+        withheld = 0.0
+        for amount in (reward.quote_reward, reward.cow_transfer):
+            if amount < MIN_COW_TRANSFER or remaining <= 0:
+                left.append(amount)
+                continue
+            deduction = min(amount, remaining * cow_per_native)
+            remaining -= deduction / cow_per_native
+            withheld += deduction
+            left.append(amount - deduction)
+        repaid = owed - max(remaining, 0.0)
+        if withheld < MIN_COW_TRANSFER or repaid < MIN_NATIVE_TRANSFER:
+            adjusted.append(reward)
+            continue
+        balance_change = new_overdraft - repaid
+        if -balance_change >= MIN_NATIVE_TRANSFER:
+            repayments[reward.solver_address] = -balance_change
+        adjusted.append(
+            replace(
+                reward,
+                quote_reward=left[0],
+                cow_transfer=left[1],
+                overdraft=-max(balance_change, 0.0),
+            )
+        )
+    return adjusted, repayments
+
+
 @dataclass
 class Issue:
     """A single verification finding (error or warning)."""
@@ -361,6 +454,7 @@ class SolverTotals:
     native: float = 0.0
     solve: float = 0.0
     overdraft: float = 0.0
+    overdraft_repaid: float = 0.0
 
 
 @dataclass
@@ -441,6 +535,8 @@ def compare(  # pylint: disable=too-many-arguments
     protocol_fee_safe: Optional[str] = None,
     partner_fees: Optional[list[PartnerFee]] = None,
     overdraft_entries: Optional[list] = None,
+    repayment_entries: Optional[list] = None,
+    expected_repayments: Optional[dict[str, float]] = None,
 ) -> ComparisonReport:
     """Order-independent comparison of Dune rewards against a combined transfers list.
 
@@ -461,6 +557,8 @@ def compare(  # pylint: disable=too-many-arguments
         protocol_fee_safe=protocol_fee_safe,
         partner_fees=partner_fees,
         overdraft_entries=overdraft_entries,
+        repayment_entries=repayment_entries,
+        expected_repayments=expected_repayments,
     )
 
 
@@ -477,6 +575,8 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
     protocol_fee_safe: Optional[str] = None,
     partner_fees: Optional[list[PartnerFee]] = None,
     overdraft_entries: Optional[list] = None,
+    repayment_entries: Optional[list] = None,
+    expected_repayments: Optional[dict[str, float]] = None,
 ) -> ComparisonReport:
     """Set-based comparison using separate COW and native transfer lists.
 
@@ -503,6 +603,13 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
         is provided, each Dune reward with a negative ``overdraft`` (i.e. the
         solver owes the protocol) is matched against an entry for its
         ``solver_address``.
+
+    Overdraft repayment verification (optional):
+        If ``repayment_entries`` (decoded `payOverdraft(account)` calls, with the
+        value sent as amount) is provided, each of the ``expected_repayments``
+        (solver address -> amount, from ``apply_overdraft_deductions``) is matched
+        against an entry for that address. A repayment that is not expected is an
+        error, however small: it reduces what a solver owes.
 
     Every expected transfer with a positive amount is looked for, however
     small. Native expectations also match transfers in the wrapped native token,
@@ -747,6 +854,41 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
                 native_threshold,
             )
 
+    # Overdraft repayments (optional): `payOverdraft` calls against the expected ones.
+    if repayment_entries is not None:
+        remaining_repayments = list(repayment_entries)
+        names = {r.solver_address: r for r in dune_rewards}
+        for account, expected_amount in (expected_repayments or {}).items():
+            name = names[account].name if account in names else account
+            same_account = [e for e in remaining_repayments if e.account == account]
+            if not same_account:
+                report.issue(
+                    f"{name}: missing overdraft repayment of {expected_amount} "
+                    f"for {account}",
+                    expected_amount,
+                    native_threshold,
+                )
+                continue
+            entry = _closest(same_account, expected_amount)
+            remaining_repayments.remove(entry)
+            if not amounts_match(entry.amount, expected_amount, tolerance):
+                difference = entry.amount - expected_amount
+                report.issue(
+                    f"{name}: overdraft repayment for {account} is off by "
+                    f"{difference:+.10g}: expected {expected_amount}, "
+                    f"sent {entry.amount}",
+                    abs(difference),
+                    native_threshold,
+                )
+            if account in names:
+                totals = report.solver_totals[names[account].solver_name]
+                totals.overdraft_repaid += entry.amount
+            report.totals.overdraft_repaid += entry.amount
+        for entry in remaining_repayments:
+            report.error(
+                f"Unexpected overdraft repayment of {entry.amount} for {entry.account}"
+            )
+
     # Protocol fee verification (optional).
     protocol_fee_safe_lower = protocol_fee_safe.lower() if protocol_fee_safe else None
     if protocol_fee is not None and protocol_fee_safe_lower:
@@ -901,6 +1043,8 @@ def print_report(report: ComparisonReport) -> None:
     print(f"   Total solve rewards:   {report.totals.solve:,.2f} COW")
     if report.totals.overdraft:
         print(f"   Total overdraft:       {report.totals.overdraft:,.4f} ETH")
+    if report.totals.overdraft_repaid:
+        print(f"   Total overdraft repaid: {report.totals.overdraft_repaid:,.4f} ETH")
     print()
     print_fee_confirmation(report)
 
@@ -1063,6 +1207,29 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--node-url",
+        metavar="URL",
+        default=os.environ.get("NODE_URL") or None,
+        help=(
+            "Node of --network, to read the outstanding overdraft of every solver "
+            "from the overdrafts contract (default: the NODE_URL environment "
+            "variable). The payout script withholds these overdrafts from the COW "
+            "transfers, so without a node the COW transfers of solvers with an "
+            "overdraft are reported as differences. Run the verification before the "
+            "overdrafts transaction is executed: it changes these balances."
+        ),
+    )
+    parser.add_argument(
+        "--cow-per-native",
+        type=float,
+        metavar="RATE",
+        help=(
+            "Exchange rate of the accounting period in COW per native token, used "
+            "to value withheld COW (default: derived from the reimbursement columns "
+            "of the Dune solver rewards)."
+        ),
+    )
+    parser.add_argument(
         "--protocol-fee-safe",
         metavar="ADDR",
         default=DEFAULT_PROTOCOL_FEE_SAFE,
@@ -1140,22 +1307,98 @@ def _resolve_native_transfers(
     return None
 
 
-def _resolve_overdraft_entries(args: argparse.Namespace) -> Optional[list]:
-    """Decodes the overdrafts calldata, if any was given."""
+def _resolve_overdraft_entries(
+    args: argparse.Namespace,
+) -> tuple[Optional[list], Optional[list]]:
+    """Decodes the overdrafts calldata, if any was given.
+
+    Returns the new overdrafts (`addOverdraft`) and the repayments (`payOverdraft`).
+    """
     # pylint: disable=import-outside-toplevel
     calldata = _read_calldata_arg(args.overdraft_calldata, args.overdraft_calldata_file)
     if not calldata:
-        return None
-    from src.verification.decode_calldata import decode_overdrafts, write_overdrafts_csv
+        return None, None
+    from src.verification.decode_calldata import (
+        decode_overdraft_repayments,
+        decode_overdrafts,
+        write_overdrafts_csv,
+    )
 
     entries = decode_overdrafts(calldata)
     write_overdrafts_csv(
         entries, os.path.join(args.out_dir, f"decoded-overdrafts-{args.network}.csv")
     )
-    return entries
+    repayments = decode_overdraft_repayments(calldata)
+    write_overdrafts_csv(
+        repayments,
+        os.path.join(args.out_dir, f"decoded-overdraft-repayments-{args.network}.csv"),
+    )
+    return entries, repayments
 
 
-def main(  # pylint: disable=too-many-branches,too-many-locals,cyclic-import
+def _expect_overdraft_deductions(
+    args: argparse.Namespace, dune_rewards: list[DuneReward]
+) -> tuple[list[DuneReward], Optional[dict[str, float]]]:
+    """Applies the expected overdraft deductions to the Dune rewards.
+
+    Reads the outstanding overdrafts from the overdrafts contract through
+    --node-url. Without a node the rewards are returned unchanged.
+    """
+    if not args.node_url:
+        print(
+            "\u26a0\ufe0f  No node (--node-url / NODE_URL): outstanding overdrafts are "
+            "not read, so the COW transfers of solvers with an overdraft will be "
+            "reported as differences."
+        )
+        return dune_rewards, None
+    # Local import: only this path needs web3 and the contract ABI.
+    from src.verification.decode_calldata import (  # pylint: disable=import-outside-toplevel
+        fetch_outstanding_overdrafts,
+    )
+
+    try:
+        outstanding = fetch_outstanding_overdrafts(
+            args.node_url,
+            args.network,
+            CHAIN_IDS[args.network],
+            [r.solver_address for r in dune_rewards],
+        )
+    except ValueError as err:
+        print(
+            f"\u26a0\ufe0f  Outstanding overdrafts are not read ({err}), so the COW "
+            "transfers of solvers with an overdraft will be reported as differences."
+        )
+        return dune_rewards, None
+    if not outstanding and not any(r.overdraft < 0 for r in dune_rewards):
+        return dune_rewards, {}
+    rate = args.cow_per_native or cow_per_native_from_rewards(dune_rewards)
+    if rate is None:
+        raise ValueError(
+            "cannot derive the COW per native token exchange rate from the Dune "
+            "rewards; pass --cow-per-native"
+        )
+    adjusted, repayments = apply_overdraft_deductions(dune_rewards, outstanding, rate)
+    print(
+        f"\u2139\ufe0f  Overdrafts withheld from COW transfers at {rate:.4f} COW/native:"
+    )
+    for before, after in zip(dune_rewards, adjusted):
+        withheld = (
+            before.quote_reward
+            + before.cow_transfer
+            - after.quote_reward
+            - after.cow_transfer
+        )
+        if withheld > 0:
+            print(
+                f"   {before.name}: outstanding "
+                f"{outstanding.get(before.solver_address, 0.0):.6f}, this period "
+                f"{max(0.0, -before.overdraft):.6f}, withheld {withheld:.4f} COW, "
+                f"repayment {repayments.get(before.solver_address, 0.0):.6f}"
+            )
+    return adjusted, repayments
+
+
+def main(  # pylint: disable=too-many-branches,too-many-locals,too-many-statements,too-many-return-statements,cyclic-import
     argv: Optional[list[str]] = None,
 ) -> int:
     """Entry point: parse args, run comparison, print report."""
@@ -1166,7 +1409,7 @@ def main(  # pylint: disable=too-many-branches,too-many-locals,cyclic-import
     try:
         cow_transfers = _resolve_cow_transfers(args, cow_token_address)
         native_transfers = _resolve_native_transfers(args, cow_token_address)
-        overdraft_entries = _resolve_overdraft_entries(args)
+        overdraft_entries, repayment_entries = _resolve_overdraft_entries(args)
     except ValueError as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
@@ -1210,6 +1453,14 @@ def main(  # pylint: disable=too-many-branches,too-many-locals,cyclic-import
     if args.partner_fees_csv:
         partner_fees = load_partner_fees(args.partner_fees_csv)
 
+    try:
+        dune_rewards, expected_repayments = _expect_overdraft_deductions(
+            args, dune_rewards
+        )
+    except ValueError as err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+
     kwargs: dict = {
         "cow_token_address": cow_token_address,
         "cow_threshold": args.cow_threshold,
@@ -1245,6 +1496,8 @@ def main(  # pylint: disable=too-many-branches,too-many-locals,cyclic-import
             cow_transfers,
             native_transfers,
             overdraft_entries=overdraft_entries,
+            repayment_entries=repayment_entries,
+            expected_repayments=expected_repayments,
             **kwargs,
         )
 

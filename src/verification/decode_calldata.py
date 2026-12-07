@@ -23,9 +23,11 @@ import json
 import re
 from dataclasses import dataclass
 
-from safe_eth.safe.multi_send import MultiSend
+from safe_eth.safe.multi_send import MultiSend, MultiSendTx
+from web3 import Web3
 
 from src.abis.load import erc20, overdraftsmanager
+from src.config import Network, OverdraftConfig
 from src.verification.compare_output_files import Transfer
 
 _ERC20 = erc20()
@@ -36,7 +38,7 @@ _HEX = re.compile(r"(0[xX])?[0-9a-fA-F]+")
 
 @dataclass(frozen=True)
 class OverdraftEntry:
-    """A single decoded `addOverdraft(account, amount)` call."""
+    """A decoded `addOverdraft(solver, amount)` or `payOverdraft(solver)` call."""
 
     account: str
     wei: int
@@ -151,18 +153,71 @@ def decode_transfers(
     return transfers
 
 
-def decode_overdrafts(raw: str) -> list[OverdraftEntry]:
-    """Decodes a pasted overdrafts multisend into a list of OverdraftEntry."""
-    entries = []
+def _decode_overdrafts_calls(raw: str, fn_name: str) -> list[tuple[MultiSendTx, dict]]:
+    """The calls of `fn_name` in a pasted overdrafts multisend, with their params."""
+    calls = []
     for tx in MultiSend.from_transaction_data(extract_calldata(raw, "overdrafts")):
         try:
-            _, params = _OVERDRAFTS.decode_function_input(tx.data)
+            function, params = _OVERDRAFTS.decode_function_input(tx.data)
         except ValueError:
             continue
-        entries.append(
-            OverdraftEntry(account=params["solver"].lower(), wei=params["amount"])
+        if function.fn_name == fn_name:
+            calls.append((tx, params))
+    return calls
+
+
+def decode_overdrafts(raw: str) -> list[OverdraftEntry]:
+    """Decodes the `addOverdraft` calls of a pasted overdrafts multisend."""
+    return [
+        OverdraftEntry(account=params["solver"].lower(), wei=params["amount"])
+        for _, params in _decode_overdrafts_calls(raw, "addOverdraft")
+    ]
+
+
+def decode_overdraft_repayments(raw: str) -> list[OverdraftEntry]:
+    """Decodes the `payOverdraft` calls of a pasted overdrafts multisend.
+
+    The amount of an entry is the value sent with the call.
+    """
+    return [
+        OverdraftEntry(account=params["solver"].lower(), wei=tx.value)
+        for tx, params in _decode_overdrafts_calls(raw, "payOverdraft")
+    ]
+
+
+def fetch_outstanding_overdrafts(
+    node_url: str, network: str, chain_id: int, solver_addresses: list[str]
+) -> dict[str, float]:
+    """Outstanding overdraft of each solver in native token units.
+
+    Read from the overdrafts contract of `network`; solvers without an overdraft
+    are left out.
+
+    Raises ValueError if the node is not a node of `network` (its chain id is not
+    `chain_id`): the contract has the same address on every network.
+    """
+    web3 = Web3(Web3.HTTPProvider(node_url))
+    if web3.eth.chain_id != chain_id:
+        raise ValueError(
+            f"the node has chain id {web3.eth.chain_id}, but {network} has chain id "
+            f"{chain_id}: pass a node of {network} as --node-url (or NODE_URL)"
         )
-    return entries
+    contract = overdraftsmanager(
+        web3,
+        Web3.to_checksum_address(
+            OverdraftConfig.from_network(Network(network)).contract_address.address
+        ),
+    )
+    overdrafts = {}
+    for address in solver_addresses:
+        if not address:
+            continue
+        balance = contract.functions.solverOverdraftBalance(
+            Web3.to_checksum_address(address)
+        ).call()
+        if balance > 0:
+            overdrafts[address.lower()] = balance / 10**18
+    return overdrafts
 
 
 def write_transfers_csv(transfers: list[Transfer], path: str) -> None:

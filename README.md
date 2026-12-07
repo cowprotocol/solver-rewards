@@ -26,6 +26,28 @@ is performed on the time interval
 StartTime <= block_time < EndTime
 ```
 
+## Overdrafts
+
+A solver whose payments for an accounting period are negative has an overdraft. Overdrafts
+are stored per solver address, in the native token, in the overdrafts contract of each
+network. The payout script reads the outstanding overdraft of every solver from that
+contract (through `NODE_URL`), adds the overdraft of the current period, if any, and
+withholds the total from the COW transfers of the solver, valued at the exchange rate of
+the accounting period. Native token transfers are not reduced. Nothing is withheld if that
+would be less than the minimum COW transfer, or repay less than the minimum native token
+transfer.
+
+The overdrafts transaction then updates the contract with the net change per solver:
+
+- a repayment (`payOverdraft`) if more was withheld than the overdraft of this period. The
+  repayment is paid in the native token from the payment safe, and the contract forwards
+  it to its payouts safe: if that is the payment safe, no funds leave it. The native
+  transfers transaction, which is executed first, unwraps enough of the native token for
+  it. A repayment larger than the overdraft at execution time (the solver repaid in the
+  meantime) reverts the overdrafts transaction, which then has to be proposed again.
+- a new overdraft (`addOverdraft`) for the part of this period's overdraft that the COW
+  transfers of the solver do not cover.
+
 # Testing & Contributing
 
 ## Testing
@@ -157,6 +179,13 @@ Run `python3 -m src.verification.compare_output_files --help` for the full set o
 - Every solver with a positive `cow_transfer` has a matching COW transfer to its `reward_target`.
 - Every solver with a negative `overdraft` has a matching `addOverdraft` call (only checked
   when overdraft calldata is provided).
+- Overdrafts are withheld from COW transfers as described under [Overdrafts](#overdrafts):
+  the script reads the outstanding overdrafts from the overdrafts contract (through
+  `--node-url`, by default `NODE_URL`, which must be a node of `--network`), reduces the
+  expected COW transfers accordingly, and checks every `payOverdraft` call in the
+  overdrafts calldata against the expected repayment. Run it before the overdrafts
+  transaction is executed, because that transaction changes the balances. Without a node,
+  the COW transfers of solvers with an overdraft are reported as differences.
 - The net protocol fee transfer to the DAO safe matches `protocol_fee_in_native_token`
   from the weekly cost-coverage table of the same Dune dashboard (that column is already
   net of partner fees, i.e. the "Protocol Fees (excluding partner fees)" line of the
