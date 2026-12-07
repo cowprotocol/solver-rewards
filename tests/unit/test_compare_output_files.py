@@ -860,6 +860,145 @@ class TestCompareSafeExportsWithOverdrafts(unittest.TestCase):
         self.assertEqual(report.errors, [])
 
 
+# ---------------------------------------------------------------------------
+# overdrafts withheld from COW transfers
+# ---------------------------------------------------------------------------
+
+
+class TestOverdraftDeductions(unittest.TestCase):
+    RATE = 10_000.0  # COW per native token
+
+    def _apply(self, rewards, outstanding):
+        from src.verification.compare_output_files import apply_overdraft_deductions
+
+        return apply_overdraft_deductions(rewards, outstanding, self.RATE)
+
+    def test_rate_from_reimbursement_columns(self):
+        from dataclasses import replace
+        from src.verification.compare_output_files import cow_per_native_from_rewards
+
+        rewards = [
+            replace(
+                _reward("prod-A", "0xaa", "0xta"),
+                reimbursement_native_token=-0.5,
+                reimbursement_cow=-5000.0,
+            ),
+            replace(
+                _reward("prod-B", "0xbb", "0xtb"),
+                reimbursement_native_token=0.1,
+                reimbursement_cow=1000.1,
+            ),
+            replace(
+                _reward("prod-C", "0xcc", "0xtc"),
+                reimbursement_native_token=0.0,
+                reimbursement_cow=0.0,
+            ),
+            replace(
+                _reward("prod-D", "0xdd", "0xtd"),
+                reimbursement_native_token=2.0,
+                reimbursement_cow=20000.0,
+            ),
+        ]
+        self.assertAlmostEqual(cow_per_native_from_rewards(rewards), 10_000.0)
+        self.assertIsNone(cow_per_native_from_rewards(rewards[2:3]))
+
+    def test_no_overdraft_leaves_rewards_unchanged(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=100, cow=500)]
+        adjusted, repayments = self._apply(rewards, {})
+        self.assertEqual(adjusted, rewards)
+        self.assertEqual(repayments, {})
+
+    def test_outstanding_overdraft_withheld_from_quote_then_solve(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=5000, native=0.3)]
+        # owes 0.2 native = 2000 COW: all of the quote reward and 1000 of the solve reward
+        (adjusted,), repayments = self._apply(rewards, {"0xaa": 0.2})
+        self.assertAlmostEqual(adjusted.quote_reward, 0)
+        self.assertAlmostEqual(adjusted.cow_transfer, 4000)
+        self.assertAlmostEqual(adjusted.native_token_transfer, 0.3)
+        self.assertAlmostEqual(repayments["0xaa"], 0.2)
+
+    def test_overdraft_larger_than_cow_is_partly_repaid(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=0)]
+        (adjusted,), repayments = self._apply(rewards, {"0xaa": 1.0})
+        self.assertAlmostEqual(adjusted.quote_reward, 0)
+        self.assertAlmostEqual(repayments["0xaa"], 0.1)
+
+    def test_new_overdraft_netted_against_quote_reward(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, overdraft=-1.0)]
+        (adjusted,), repayments = self._apply(rewards, {})
+        self.assertAlmostEqual(adjusted.quote_reward, 0)
+        self.assertAlmostEqual(adjusted.overdraft, -0.9)
+        self.assertEqual(repayments, {})
+
+    def test_new_overdraft_covered_and_outstanding_repaid(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=3000, overdraft=-0.1)]
+        (adjusted,), repayments = self._apply(rewards, {"0xaa": 0.1})
+        self.assertAlmostEqual(adjusted.quote_reward, 1000)
+        self.assertAlmostEqual(adjusted.overdraft, 0)
+        self.assertAlmostEqual(repayments["0xaa"], 0.1)
+
+    def test_dust_overdraft_not_withheld(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000)]
+        adjusted, repayments = self._apply(rewards, {"0xaa": 3e-18})
+        self.assertEqual(adjusted, rewards)
+        self.assertEqual(repayments, {})
+
+    def test_compare_with_deductions_is_valid(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=5000)]
+        adjusted, repayments = self._apply(rewards, {"0xaa": 0.2})
+        report = compare_safe_exports(
+            adjusted,
+            [_cow_t("0xta", 4000)],
+            [],
+            _COW,
+            overdraft_entries=[],
+            repayment_entries=[_OverdraftEntry("0xaa", 0.2)],
+            expected_repayments=repayments,
+        )
+        self.assertTrue(report.is_valid, [str(i) for i in report.issues])
+        self.assertAlmostEqual(report.totals.overdraft_repaid, 0.2)
+
+    def test_full_transfer_without_deduction_is_error(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=5000)]
+        adjusted, repayments = self._apply(rewards, {"0xaa": 0.2})
+        # the payout pays the rewards in full although the solver has an overdraft
+        report = compare_safe_exports(
+            adjusted,
+            [_cow_t("0xta", 1000), _cow_t("0xta", 5000)],
+            [],
+            _COW,
+            overdraft_entries=[],
+            repayment_entries=[],
+            expected_repayments=repayments,
+        )
+        errors = [str(e) for e in report.errors]
+        self.assertTrue(any("missing overdraft repayment" in m for m in errors), errors)
+        self.assertTrue(any("off by" in m or "Unmatched" in m for m in errors), errors)
+
+    def test_wrong_or_unexpected_repayment_is_error(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=5000)]
+        adjusted, repayments = self._apply(rewards, {"0xaa": 0.2})
+        report = compare_safe_exports(
+            adjusted,
+            [_cow_t("0xta", 4000)],
+            [],
+            _COW,
+            overdraft_entries=[],
+            repayment_entries=[
+                _OverdraftEntry("0xaa", 0.3),
+                _OverdraftEntry("0xbb", 1e-9),
+            ],
+            expected_repayments=repayments,
+        )
+        errors = [str(e) for e in report.errors]
+        self.assertTrue(
+            any("overdraft repayment for 0xaa is off by" in m for m in errors), errors
+        )
+        self.assertTrue(
+            any("Unexpected overdraft repayment" in m for m in errors), errors
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 

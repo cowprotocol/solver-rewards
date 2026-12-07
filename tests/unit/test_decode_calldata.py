@@ -11,6 +11,7 @@ from safe_eth.safe.multi_send import MultiSendOperation, MultiSendTx
 
 from src.abis.load import erc20, overdraftsmanager
 from src.verification.decode_calldata import (
+    decode_overdraft_repayments,
     decode_overdrafts,
     decode_transfers,
     extract_calldata,
@@ -196,6 +197,23 @@ class TestDecodeOverdrafts(unittest.TestCase):
         self.assertEqual(entries[0].account, _RECEIVER_1.lower())
         self.assertAlmostEqual(entries[0].amount, 0.1)
         self.assertAlmostEqual(entries[1].amount, 0.3)
+
+    def test_overdrafts_and_repayments_are_told_apart(self):
+        repayment = MultiSendTx(
+            operation=MultiSendOperation.CALL,
+            to=_overdraft_tx(_RECEIVER_1, 1).to,
+            value=2 * 10**17,
+            data=_OVERDRAFTS.encode_abi(
+                abi_element_identifier="payOverdraft", args=[_RECEIVER_2]
+            ),
+        )
+        calldata = _build_multisend([_overdraft_tx(_RECEIVER_1, 10**17), repayment])
+        (entry,) = decode_overdrafts(calldata)
+        self.assertEqual(entry.account, _RECEIVER_1.lower())
+        self.assertAlmostEqual(entry.amount, 0.1)
+        (repaid,) = decode_overdraft_repayments(calldata)
+        self.assertEqual(repaid.account, _RECEIVER_2.lower())
+        self.assertAlmostEqual(repaid.amount, 0.2)
 
 
 class TestWriteCsvHelpers(unittest.TestCase):
