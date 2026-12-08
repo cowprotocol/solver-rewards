@@ -4,7 +4,7 @@ dune-client
 psycopg2-binary
 python-dotenv
 requests
-safe-eth-py>=7.19.0
+safe-eth-py>=7.31.0
 slackclient
 web3
 SQLAlchemy
