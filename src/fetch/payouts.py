@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
+from math import ceil, floor
 
 import numpy as np
 import pandas as pd
@@ -12,9 +13,10 @@ from pandas import DataFrame, Series
 
 from src.config import AccountingConfig
 from src.fetch.dune import DuneFetcher
+from src.fetch.overdrafts import fetch_outstanding_overdrafts
 from src.logger import log_saver, set_log
 from src.models.accounting_period import AccountingPeriod
-from src.models.overdraft import Overdraft
+from src.models.overdraft import Overdraft, OverdraftRepayment
 from src.models.token import Token
 from src.models.transfer import Transfer
 from src.pg_client import MultiInstanceDBFetcher
@@ -51,6 +53,8 @@ class PeriodPayouts:
     overdrafts: list[Overdraft]
     # ETH Reimbursements & COW Rewards
     transfers: list[Transfer]
+    # Overdraft repayments, withheld from the COW transfers above
+    overdraft_repayments: list[OverdraftRepayment] = field(default_factory=list)
 
 
 class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
@@ -274,11 +278,161 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         return result
 
 
-def prepare_payouts(  # pylint: disable=too-many-locals
+@dataclass(frozen=True)
+class OverdraftDeduction:
+    """Result of withholding an overdraft from the transfers of one solver."""
+
+    # The transfers that are still paid out
+    transfers: list[Transfer]
+    # The part of the overdraft that is repaid, in wei of the native token
+    repaid_wei: int
+    # The amount of COW withheld from the transfers
+    withheld_cow_wei: int
+
+
+@dataclass(frozen=True)
+class SolverSettlement:
+    """Transfers of one solver and the change of its overdraft in the contract."""
+
+    transfers: list[Transfer]
+    overdraft: Overdraft | None = None
+    repayment: OverdraftRepayment | None = None
+
+
+def deduct_overdraft(
+    transfers: list[Transfer],
+    overdraft_wei: int,
+    exchange_rate_native_to_cow: Fraction,
+    config: AccountingConfig,
+) -> OverdraftDeduction:
+    """Withhold an overdraft from the COW transfers of one solver.
+
+    COW transfers are reduced until the overdraft is covered or nothing is left to
+    withhold. COW is valued in the native token at `exchange_rate_native_to_cow`.
+    Native token transfers are never reduced. COW transfers below the minimum
+    transfer amount are never paid out, so nothing is withheld from them.
+
+    Nothing is withheld at all if the repayment would be below the minimum transfer
+    amounts: less than the minimum COW transfer withheld, or less than the minimum
+    native token transfer repaid.
+
+    Parameters
+    ----------
+    transfers : list[Transfer]
+        All transfers of one solver. Their token is either None (native token) or
+        the reward token (COW).
+    overdraft_wei : int
+        The overdraft of the solver in wei of the native token.
+    exchange_rate_native_to_cow : Fraction
+        Number of COW tokens equivalent to one unit of the native token.
+    config : AccountingConfig
+        Configuration with the minimum transfer amounts.
+
+    Raises
+    ------
+    ValueError
+        If the overdraft is negative or the exchange rate is not positive.
+    """
+    if overdraft_wei < 0:
+        raise ValueError(f"Invalid overdraft {overdraft_wei}")
+    if exchange_rate_native_to_cow <= 0:
+        raise ValueError(f"Invalid exchange rate {exchange_rate_native_to_cow}")
+
+    min_cow_transfer = config.payment_config.min_cow_transfer
+    outstanding_wei = overdraft_wei
+    withheld_cow_wei = 0
+    remaining_transfers: list[Transfer] = []
+    for transfer in transfers:
+        if transfer.token is None or transfer.amount_wei < min_cow_transfer:
+            remaining_transfers.append(transfer)
+            continue
+        transfer_value_wei = floor(transfer.amount_wei / exchange_rate_native_to_cow)
+        if outstanding_wei >= transfer_value_wei:
+            withheld = transfer.amount_wei
+            outstanding_wei -= transfer_value_wei
+        else:
+            # Rounded up
+            withheld = ceil(outstanding_wei * exchange_rate_native_to_cow)
+            outstanding_wei = 0
+        withheld_cow_wei += withheld
+        if transfer.amount_wei > withheld:
+            remaining_transfers.append(
+                Transfer(
+                    token=transfer.token,
+                    recipient=transfer.recipient,
+                    amount_wei=transfer.amount_wei - withheld,
+                )
+            )
+
+    repaid_wei = overdraft_wei - outstanding_wei
+    if (
+        withheld_cow_wei < min_cow_transfer
+        or repaid_wei < config.payment_config.min_native_token_transfer
+    ):
+        return OverdraftDeduction(transfers, repaid_wei=0, withheld_cow_wei=0)
+    return OverdraftDeduction(remaining_transfers, repaid_wei, withheld_cow_wei)
+
+
+def settle_overdraft(
+    payout_datum: RewardAndPenaltyDatum,
+    outstanding_overdraft_wei: int,
+    exchange_rate_native_to_cow: Fraction,
+    period: AccountingPeriod,
+    config: AccountingConfig,
+) -> SolverSettlement:
+    """Transfers and overdraft change of one solver.
+
+    The overdraft of the solver is its outstanding overdraft (the balance in the
+    overdrafts contract) plus the overdraft of this accounting period, if any. It is
+    withheld from the COW transfers of the solver as far as they cover it, see
+    `deduct_overdraft`. The balance in the overdrafts contract then has to change by
+    the overdraft of this period minus the amount repaid: an increase is an
+    Overdraft, a decrease an OverdraftRepayment. A repayment below the minimum
+    native token transfer is not made.
+    """
+    transfers = payout_datum.as_payouts()
+    new_overdraft_wei = (
+        -int(payout_datum.total_outgoing_eth()) if payout_datum.is_overdraft() else 0
+    )
+    total_overdraft_wei = outstanding_overdraft_wei + new_overdraft_wei
+    if total_overdraft_wei == 0:
+        return SolverSettlement(transfers)
+
+    deduction = deduct_overdraft(
+        transfers, total_overdraft_wei, exchange_rate_native_to_cow, config
+    )
+    balance_change_wei = new_overdraft_wei - deduction.repaid_wei
+    if balance_change_wei > 0:
+        return SolverSettlement(
+            deduction.transfers,
+            overdraft=Overdraft(
+                period=period,
+                account=payout_datum.solver,
+                name=payout_datum.solver_name,
+                wei=balance_change_wei,
+            ),
+        )
+    if -balance_change_wei >= config.payment_config.min_native_token_transfer:
+        return SolverSettlement(
+            deduction.transfers,
+            repayment=OverdraftRepayment(
+                period=period,
+                account=payout_datum.solver,
+                name=payout_datum.solver_name,
+                wei=-balance_change_wei,
+                withheld_cow_wei=deduction.withheld_cow_wei,
+            ),
+        )
+    return SolverSettlement(deduction.transfers)
+
+
+def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too-many-positional-arguments
     solver_payouts: DataFrame,
     partner_payouts: DataFrame,
     period: AccountingPeriod,
     config: AccountingConfig,
+    outstanding_overdrafts: dict[Address, int],
+    exchange_rate_native_to_cow: Fraction,
 ) -> PeriodPayouts:
     """Prepare payouts.
 
@@ -301,10 +455,20 @@ def prepare_payouts(  # pylint: disable=too-many-locals
         Configuration object that contains payout-related settings, such as protocol fee
         configurations.
 
+    outstanding_overdrafts : dict[Address, int]
+        Outstanding overdraft per solver address, in wei of the native token, as stored
+        in the overdrafts contract before this accounting period is settled. They are
+        withheld from the COW transfers of the solver.
+
+    exchange_rate_native_to_cow : Fraction
+        Number of COW tokens equivalent to one unit of the native token. Used to
+        withhold overdrafts from COW transfers.
+
     Returns
     -------
     PeriodPayouts
-        An object containing the prepared overdrafts and transfers based on the input data.
+        An object containing the prepared overdrafts, overdraft repayments and transfers
+        based on the input data.
 
     Raises
     ------
@@ -315,6 +479,9 @@ def prepare_payouts(  # pylint: disable=too-many-locals
     Notes
     -----
     - Overdrafts are calculated for solvers whose outgoing payouts exceed available balances.
+    - An overdraft of a solver (outstanding or from this period) is withheld from the
+        COW transfers of that solver. The overdrafts contract is updated with the net
+        change: a new overdraft or a repayment.
     - Transfers are constructed for batch and quote rewards, protocol fee payouts, partner payouts,
         and adjusted for any applicable taxes.
     - All transfers and overdrafts are accumulated and returned as part of the result.
@@ -324,19 +491,23 @@ def prepare_payouts(  # pylint: disable=too-many-locals
     assert set(PARTNER_PAYOUTS_COLUMNS) == set(partner_payouts.columns)
 
     overdrafts: list[Overdraft] = []
+    overdraft_repayments: list[OverdraftRepayment] = []
     transfers: list[Transfer] = []
     for _, payment in solver_payouts.iterrows():
         payout_datum = RewardAndPenaltyDatum.from_series(payment)
-        if payout_datum.is_overdraft():
-            overdraft = Overdraft(
-                period=period,
-                account=payout_datum.solver,
-                name=payout_datum.solver_name,
-                wei=-int(payout_datum.total_outgoing_eth()),
-            )
-            print(f"Solver Overdraft! {overdraft}")
-            overdrafts.append(overdraft)
-        transfers += payout_datum.as_payouts()
+        settlement = settle_overdraft(
+            payout_datum,
+            outstanding_overdrafts.get(payout_datum.solver, 0),
+            exchange_rate_native_to_cow,
+            period,
+            config,
+        )
+        if settlement.overdraft is not None:
+            print(f"Solver Overdraft! {settlement.overdraft}")
+            overdrafts.append(settlement.overdraft)
+        if settlement.repayment is not None:
+            overdraft_repayments.append(settlement.repayment)
+        transfers += settlement.transfers
 
     total_protocol_fee = int(solver_payouts["protocol_fee_eth"].sum())
     total_partner_fee = int(partner_payouts["partner_fee_eth"].sum())
@@ -387,7 +558,7 @@ def prepare_payouts(  # pylint: disable=too-many-locals
                 )
             )
 
-    return PeriodPayouts(overdrafts, transfers)
+    return PeriodPayouts(overdrafts, transfers, overdraft_repayments)
 
 
 def compute_solver_payouts(
@@ -619,7 +790,8 @@ def construct_payouts(
 
     Notes
     -----
-    Overdrafts are set and managed by an external contract.
+    Overdrafts are set and managed by an external contract. The outstanding overdraft of
+    a solver is read from that contract and withheld from the COW transfers of the solver.
     """
     # pylint: disable=too-many-locals
 
@@ -642,9 +814,26 @@ def construct_payouts(
         config,
     )
 
-    # create transfers and overdrafts
-    payouts = prepare_payouts(solver_payouts, partner_payouts, dune.period, config)
+    outstanding_overdrafts = fetch_outstanding_overdrafts(
+        [Address(solver) for solver in solver_payouts["solver"]], config
+    )
+    for solver, wei in outstanding_overdrafts.items():
+        log_saver.print(
+            f"Outstanding overdraft of solver {solver}: {wei / 10**18} native token units",
+            Category.OVERDRAFT,
+        )
+
+    payouts = prepare_payouts(
+        solver_payouts,
+        partner_payouts,
+        dune.period,
+        config,
+        outstanding_overdrafts=outstanding_overdrafts,
+        exchange_rate_native_to_cow=exchange_rate_native_to_cow,
+    )
 
     for overdraft in payouts.overdrafts:
         log_saver.print(str(overdraft), Category.OVERDRAFT)
+    for repayment in payouts.overdraft_repayments:
+        log_saver.print(str(repayment), Category.OVERDRAFT)
     return payouts
