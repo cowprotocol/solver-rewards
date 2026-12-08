@@ -473,8 +473,7 @@ class PaymentConfig:
                 min_cow_transfer = 10**18  # 1 COW
 
             case Network.ROBINHOOD:
-                # EthereumNetwork.UNKNOWN until safe-eth-py knows chain 4663
-                payment_network = EthereumNetwork(4663)
+                payment_network = EthereumNetwork.ROBINHOOD_CHAIN
                 short_name = "robinhood"
 
                 cow_token_address = Address(  # dummy address
