@@ -34,7 +34,6 @@ class MultiInstanceDBFetcher:
         accounting_period: AccountingPeriod,
         config: AccountingConfig,
     ) -> DataFrame:
-        # pylint: disable=too-many-locals
         """
         Constructs and executes a query on an analytics database for specific environments
         and consolidates the results into a single DataFrame. The function fetches data
@@ -60,39 +59,14 @@ class MultiInstanceDBFetcher:
             A Pandas DataFrame containing the concatenated query results from the
             `prod` and `staging` environments.
         """
-        db_url = (
-            config.orderbook_config.analytics_db_url
-        )  # this is not compatible with the current format
-        network = config.orderbook_config.network_db_name
-        schema = config.orderbook_config.schema
-        start_time_string = accounting_period.start.strftime("%Y-%m-%d %H:%M:%S")
-        end_time_string = accounting_period.end.strftime("%Y-%m-%d %H:%M:%S")
-        accounting_period_string = f"{start_time_string} - {end_time_string}"
-        query = f"""SELECT * FROM {schema}.{table_name}
-        where accounting_period = '{accounting_period_string}'"""
-        result_list = []
-        # for environment in ["prod"]:
-        for environment in ["prod", "staging"]:
-            pg_engine = create_engine(
-                f"postgresql+psycopg2://{db_url}/{environment}_{network}",
-                pool_pre_ping=True,
-                connect_args={
-                    "keepalives": 1,
-                    "keepalives_idle": 30,
-                    "keepalives_interval": 10,
-                    "keepalives_count": 5,
-                },
-            )
-            with pg_engine.connect() as conn:
-                result = read_sql_query(
-                    query,
-                    conn,
-                )
-                result_list.append(result)
-
-        results = pd.concat(result_list).reset_index(drop=True)
-
-        return results
+        return fetch_analytics_db_table(
+            db_url=config.orderbook_config.analytics_db_url,
+            network_db_name=config.orderbook_config.network_db_name,
+            schema=config.orderbook_config.schema,
+            table_name=table_name,
+            accounting_period=accounting_period,
+            environments=("prod", "staging"),
+        )
 
     def get_data_per_solver(
         self, accounting_period: AccountingPeriod, config: AccountingConfig
@@ -163,6 +137,46 @@ class MultiInstanceDBFetcher:
             results[column] = results[column].apply(bytearray2hex)
 
         return results
+
+
+def fetch_analytics_db_table(  # pylint: disable=too-many-arguments
+    *,
+    db_url: str,
+    network_db_name: str,
+    schema: str,
+    table_name: str,
+    accounting_period: AccountingPeriod,
+    environments: tuple[str, ...],
+) -> DataFrame:
+    """
+    Fetches all rows of `schema.table_name` for the given accounting period from the
+    databases `{environment}_{network_db_name}` for each environment and concatenates them.
+    """
+    start_time_string = accounting_period.start.strftime("%Y-%m-%d %H:%M:%S")
+    end_time_string = accounting_period.end.strftime("%Y-%m-%d %H:%M:%S")
+    accounting_period_string = f"{start_time_string} - {end_time_string}"
+    query = f"""SELECT * FROM {schema}.{table_name}
+    where accounting_period = '{accounting_period_string}'"""
+    result_list = []
+    for environment in environments:
+        pg_engine = create_engine(
+            f"postgresql+psycopg2://{db_url}/{environment}_{network_db_name}",
+            pool_pre_ping=True,
+            connect_args={
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 5,
+            },
+        )
+        with pg_engine.connect() as conn:
+            result = read_sql_query(
+                query,
+                conn,
+            )
+            result_list.append(result)
+
+    return pd.concat(result_list).reset_index(drop=True)
 
 
 def bytearray2hex(address: bytearray) -> str | None:
