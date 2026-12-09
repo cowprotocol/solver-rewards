@@ -12,6 +12,7 @@ manually; negative slippage is reported as overdraft (in the Slack thread when
 from __future__ import annotations
 
 import ssl
+import urllib.parse
 
 import certifi
 from dune_client.file.interface import FileIO
@@ -25,6 +26,17 @@ from src.slack_utils import post_to_slack
 from src.utils.script_args import generic_script_init
 
 log = set_log(__name__)
+
+DASHBOARD_URL = "https://dune.com/cowprotocol/cow-protocol-solana-solver-rewards"
+
+
+def dashboard_url(period: AccountingPeriod) -> str:
+    """Returns a link to the Solana solver rewards dashboard for the period."""
+    query = urllib.parse.urlencode(
+        {"start_time": str(period.start), "end_time": str(period.end)},
+        quote_via=urllib.parse.quote,
+    )
+    return f"{DASHBOARD_URL}?{query}"
 
 
 def write_transfer_file(
@@ -53,8 +65,9 @@ def main() -> None:
     config = SolanaAccountingConfig.from_env()
     period = AccountingPeriod(args.start)
 
+    print(f"The data aggregated can be visualized at\n{dashboard_url(period)}\n")
     payouts = construct_solana_payouts(period, config)
-    write_transfer_file(payouts.transfers, period, config)
+    file_name = write_transfer_file(payouts.transfers, period, config)
     print("Please cross check these results before executing the transfers.\n")
 
     if args.send_to_slack:
@@ -67,9 +80,18 @@ def main() -> None:
             channel=config.slack_channel,
             message=(
                 f"Solver Rewards results for network {config.network_name} "
-                f"for accounting period {period}.\nMore details in thread"
+                f"for accounting period {period}.\n"
+                f"Dashboard: {dashboard_url(period)}\nMore details in thread"
             ),
-            sub_messages=log_saver.get_values(),
+            sub_messages={
+                **log_saver.get_values(),
+                # post the exact content of the CSV file so it can be copied from Slack
+                file_name: (
+                    (config.csv_output_dir / file_name).read_text()
+                    if payouts.transfers
+                    else "No transfers."
+                ),
+            },
         )
 
 

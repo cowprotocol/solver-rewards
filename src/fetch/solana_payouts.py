@@ -26,7 +26,6 @@ BASE58_ALPHABET = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxy
 # Columns which have to be zero (or missing) as long as only slippage is paid on Solana.
 # If any of them is non-zero, the payout logic needs to be extended.
 UNSUPPORTED_REWARD_COLUMNS = [
-    "total_native_reward",
     "total_cow_reward",
     "total_cow_reward_including_fee",
     "sum_quote_reward_cow",
