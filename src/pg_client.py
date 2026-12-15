@@ -194,14 +194,36 @@ class MultiInstanceDBFetcher:
             )
             with pg_engine.connect() as conn:
                 result_list.append(read_sql_query(query, conn))
+            pg_engine.dispose()
 
         results = pd.concat(result_list).reset_index(drop=True)
         for column in ["hodl_safe_address", "reward_target"]:
             results[column] = results[column].apply(bytearray2hex)
 
-        return results.drop_duplicates(
+        results = results.drop_duplicates(
             subset=["solver_name_lowercase", "hodl_safe_address", "reward_target"]
         ).reset_index(drop=True)
+        validate_hodl_safes(results)
+
+        return results
+
+
+def validate_hodl_safes(hodl_safes: DataFrame) -> None:
+    """Check that every solver name and every reward target has a single HODL safe.
+
+    Raises ValueError listing all solver names (lowercased) and reward targets that map to
+    more than one HODL safe address.
+    """
+    errors = []
+    for column in ["solver_name_lowercase", "reward_target"]:
+        keys = hodl_safes[column].str.lower()
+        safes = hodl_safes["hodl_safe_address"].str.lower()
+        counts = safes.groupby(keys).nunique()
+        for key in counts[counts > 1].index:
+            conflicting = sorted(safes[keys == key].dropna().unique())
+            errors.append(f"{column} {key} has multiple HODL safes: {conflicting}")
+    if errors:
+        raise ValueError("Inconsistent HODL safes view:\n" + "\n".join(errors))
 
 
 def bytearray2hex(address: bytearray) -> str | None:
