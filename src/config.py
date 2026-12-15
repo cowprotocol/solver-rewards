@@ -190,10 +190,10 @@ class BufferAccountingConfig:
 @dataclass(frozen=True)
 class HodlConfig:
     """Configuration for splitting COW rewards between reward target and a HODL safe.
-
-    For solvers with the service fee enabled, `hodl_share` of every COW transfer goes to the
-    solver's HODL safe (from the analytics db view `hodl_safes_table`) and the rest to the
-    reward target.
+    It only applies to solvers within the CoW DAO bonding pool; equivalently, for solvers
+    with the service fee enabled. For these solvers, `hodl_share` of every COW transfer goes
+    to the solver's HODL safe (from the analytics db view `hodl_safes_table`) and the rest
+    to the reward target.
     """
 
     hodl_share: Fraction
