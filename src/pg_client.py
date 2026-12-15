@@ -164,6 +164,45 @@ class MultiInstanceDBFetcher:
 
         return results
 
+    def get_hodl_safes(self, config: AccountingConfig) -> DataFrame:
+        """Fetches the HODL safes of solvers from the analytics database.
+
+        The view is not specific to an accounting period. It is read from the prod and
+        staging databases and duplicate rows are dropped.
+
+        Returns
+        -------
+        DataFrame
+            Columns `solver_name`, `solver_name_lowercase`, `hodl_safe_address` and
+            `reward_target`, with addresses as lowercase "0x"-prefixed hex strings.
+        """
+        db_url = config.orderbook_config.analytics_db_url
+        network = config.orderbook_config.network_db_name
+        schema = config.orderbook_config.schema
+        query = f"SELECT * FROM {schema}.{config.hodl_config.hodl_safes_table}"
+        result_list = []
+        for environment in ["prod", "staging"]:
+            pg_engine = create_engine(
+                f"postgresql+psycopg2://{db_url}/{environment}_{network}",
+                pool_pre_ping=True,
+                connect_args={
+                    "keepalives": 1,
+                    "keepalives_idle": 30,
+                    "keepalives_interval": 10,
+                    "keepalives_count": 5,
+                },
+            )
+            with pg_engine.connect() as conn:
+                result_list.append(read_sql_query(query, conn))
+
+        results = pd.concat(result_list).reset_index(drop=True)
+        for column in ["hodl_safe_address", "reward_target"]:
+            results[column] = results[column].apply(bytearray2hex)
+
+        return results.drop_duplicates(
+            subset=["solver_name_lowercase", "hodl_safe_address", "reward_target"]
+        ).reset_index(drop=True)
+
 
 def bytearray2hex(address: bytearray) -> str | None:
     """Converts a bytearray into its hexadecimal string representation.

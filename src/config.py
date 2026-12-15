@@ -188,6 +188,27 @@ class BufferAccountingConfig:
 
 
 @dataclass(frozen=True)
+class HodlConfig:
+    """Configuration for splitting COW rewards between reward target and a HODL safe.
+
+    For solvers with the service fee enabled, `hodl_share` of every COW transfer goes to the
+    solver's HODL safe (from the analytics db view `hodl_safes_table`) and the rest to the
+    reward target.
+    """
+
+    hodl_share: Fraction
+    hodl_safes_table: str
+
+    @staticmethod
+    def from_network() -> HodlConfig:
+        """Initialize HODL config."""
+        return HodlConfig(
+            hodl_share=Fraction(20, 100),
+            hodl_safes_table="tg_hodl_safes",
+        )
+
+
+@dataclass(frozen=True)
 class OrderbookConfig:
     """Configuration for orderbook fetcher"""
 
@@ -604,6 +625,7 @@ class AccountingConfig:
     reward_config: RewardConfig
     protocol_fee_config: ProtocolFeeConfig
     buffer_accounting_config: BufferAccountingConfig
+    hodl_config: HodlConfig
     io_config: IOConfig
     overdraft_config: OverdraftConfig
 
@@ -619,6 +641,7 @@ class AccountingConfig:
             reward_config=RewardConfig.from_network(network),
             protocol_fee_config=ProtocolFeeConfig.from_network(network),
             buffer_accounting_config=BufferAccountingConfig.from_network(),
+            hodl_config=HodlConfig.from_network(),
             io_config=IOConfig.from_env(),
             overdraft_config=OverdraftConfig.from_network(network),
         )

@@ -24,6 +24,7 @@ log = set_log(__name__)
 
 TSOLVER_NAME = "Tsolver"
 TSOLVER_REWARD_TARGET = Address("0x1aaaa287890837c8326dd1fedd2308e8a4e89290")
+ENVIRONMENT_PREFIXES = ("prod-", "barn-")
 
 SOLVER_PAYOUTS_COLUMNS = [
     "solver",
@@ -40,6 +41,8 @@ SOLVER_PAYOUTS_COLUMNS = [
     "buffer_accounting_target",
     "reward_token_address",
     "service_fee",
+    "hodl_safe_address",
+    "hodl_share",
 ]
 PARTNER_PAYOUTS_COLUMNS = ["partner", "partner_fee_eth", "partner_fee_tax"]
 
@@ -72,9 +75,15 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         quote_reward_cow: int,
         service_fee: Fraction,
         reward_token_address: Address,
+        hodl_safe_address: Address | None = None,
+        hodl_share: Fraction = Fraction(0),
     ):
 
         assert quote_reward_cow >= 0, "invalid quote_reward_cow"
+        assert 0 <= hodl_share <= 1, f"invalid hodl_share {hodl_share}"
+        assert hodl_share == 0 or hodl_safe_address is not None, (
+            f"Solver {solver_name} has hodl_share {hodl_share} but no HODL safe"
+        )
         if (
             solver_name and solver_name[5:] == TSOLVER_NAME
         ):  # removing the "prod-"/"barn-" prefix
@@ -95,6 +104,8 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         self.quote_reward_cow = quote_reward_cow
         self.service_fee = service_fee
         self.reward_token_address = reward_token_address
+        self.hodl_safe_address = hodl_safe_address
+        self.hodl_share = hodl_share
 
     @classmethod
     def from_series(cls, frame: Series) -> RewardAndPenaltyDatum:
@@ -130,6 +141,12 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
             quote_reward_cow=int(frame["quote_reward_cow"]),
             service_fee=Fraction(frame["service_fee"]),
             reward_token_address=Address(frame["reward_token_address"]),
+            hodl_safe_address=(
+                None
+                if pd.isna(frame["hodl_safe_address"])
+                else Address(frame["hodl_safe_address"])
+            ),
+            hodl_share=Fraction(frame["hodl_share"]),
         )
 
     def total_outgoing_eth(self) -> int:
@@ -169,6 +186,38 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         """
         return self.total_outgoing_eth() < 0
 
+    def cow_transfers(self, amount_wei: int) -> list[Transfer]:
+        """COW transfers for a reward of `amount_wei`.
+
+        If the solver has a HODL safe, `hodl_share` of the amount goes to the HODL safe and
+        the remainder to the reward target. Otherwise everything goes to the reward target.
+        Raises AssertionError if `amount_wei` is not positive.
+        """
+        assert amount_wei > 0, f"Can't construct non-positive transfer of {amount_wei}"
+        token = Token(self.reward_token_address, 18)  # remove magic constant
+        hodl_amount = (
+            int(amount_wei * self.hodl_share) if self.hodl_safe_address else 0
+        )
+        result = []
+        if amount_wei - hodl_amount > 0:
+            result.append(
+                Transfer(
+                    token=token,
+                    recipient=self.reward_target,
+                    amount_wei=amount_wei - hodl_amount,
+                )
+            )
+        if hodl_amount > 0:
+            assert self.hodl_safe_address is not None
+            result.append(
+                Transfer(
+                    token=token,
+                    recipient=self.hodl_safe_address,
+                    amount_wei=hodl_amount,
+                )
+            )
+        return result
+
     def as_payouts(self) -> list[Transfer]:
         """
         Isolating the logic of how solvers are paid out according to their
@@ -177,13 +226,7 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         quote_reward_cow = int(self.reward_scaling() * self.quote_reward_cow)
         result = []
         if quote_reward_cow > 0:
-            result.append(
-                Transfer(
-                    token=Token(self.reward_token_address, 18),  # remove magic constant
-                    recipient=self.reward_target,
-                    amount_wei=quote_reward_cow,
-                )
-            )
+            result += self.cow_transfers(quote_reward_cow)
         if self.is_overdraft():
             return result
 
@@ -229,15 +272,7 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
             # pay the total payment in COW. The total payment corresponds to a payment of rewards,
             # reduced by the negative reimbursement.
             try:
-                result.append(
-                    Transfer(
-                        token=Token(
-                            self.reward_token_address, 18
-                        ),  # remove magic constant
-                        recipient=self.reward_target,
-                        amount_wei=reimbursement_cow + total_cow_reward,
-                    )
-                )
+                result += self.cow_transfers(reimbursement_cow + total_cow_reward)
             except AssertionError:
                 log.warning(
                     f"Invalid COW Transfer {self.solver} "
@@ -259,13 +294,7 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
                 f"Invalid ETH Transfer {self.solver} with amount={reimbursement_eth}"
             )
         try:
-            result.append(
-                Transfer(
-                    token=Token(self.reward_token_address, 18),  # remove magic constant
-                    recipient=self.reward_target,
-                    amount_wei=total_cow_reward,
-                )
-            )
+            result += self.cow_transfers(total_cow_reward)
         except AssertionError:
             log.warning(
                 f"Invalid COW Transfer {self.solver} with amount={total_cow_reward}"
@@ -391,7 +420,7 @@ def prepare_payouts(  # pylint: disable=too-many-locals
 
 
 def compute_solver_payouts(
-    data_per_solver: DataFrame, config: AccountingConfig
+    data_per_solver: DataFrame, config: AccountingConfig, hodl_safes: DataFrame
 ) -> DataFrame:
     """Compute solver payouts.
 
@@ -404,6 +433,8 @@ def compute_solver_payouts(
         Contains information about solver accounting.
     config : AccountingConfig
         Configuration object containing reward and payment settings, including token addresses.
+    hodl_safes : DataFrame
+        HODL safes of solvers, as returned by `MultiInstanceDBFetcher.get_hodl_safes`.
 
     Returns
     -------
@@ -444,6 +475,12 @@ def compute_solver_payouts(
             "0x"-prefixed hex representation of the reward token contract address.
         - service_fee : Fraction
             The fraction of rewards which need to be paid to the CoW DAO.
+        - hodl_safe_address : str | None
+            "0x"-prefixed hex representation of the HODL safe of a solver with the service
+            fee enabled, None for other solvers.
+        - hodl_share : Fraction
+            The fraction of COW transfers sent to `hodl_safe_address` instead of
+            `reward_target`. Zero for solvers without a HODL safe.
     """
     solver_payouts = DataFrame(columns=SOLVER_PAYOUTS_COLUMNS, dtype=object)
     solver_payouts["solver"] = data_per_solver["solver"]
@@ -492,11 +529,76 @@ def compute_solver_payouts(
         data_per_solver["service_fee_enabled"] * config.reward_config.service_fee_factor
     )
 
+    solver_payouts["hodl_safe_address"] = [
+        (
+            find_hodl_safe(name, reward_target, hodl_safes)
+            if pd.notna(service_fee_enabled) and bool(service_fee_enabled)
+            else None
+        )
+        for name, reward_target, service_fee_enabled in zip(
+            data_per_solver["solver_name"],
+            data_per_solver["reward_target"],
+            data_per_solver["service_fee_enabled"],
+        )
+    ]
+    solver_payouts["hodl_share"] = [
+        config.hodl_config.hodl_share if safe is not None else Fraction(0)
+        for safe in solver_payouts["hodl_safe_address"]
+    ]
+
     solver_payouts = solver_payouts.sort_values(by="solver")
 
     assert set(solver_payouts.columns) == set(SOLVER_PAYOUTS_COLUMNS)
 
     return solver_payouts
+
+
+def strip_environment_prefix(solver_name: str) -> str:
+    """Remove the "prod-"/"barn-" prefix from a solver name, if present."""
+    for prefix in ENVIRONMENT_PREFIXES:
+        if solver_name.startswith(prefix):
+            return solver_name[len(prefix) :]
+    return solver_name
+
+
+def _unique_hodl_safe(matches: DataFrame, description: str) -> str | None:
+    """The single HODL safe among `matches`, None if there is none."""
+    safes = set(matches["hodl_safe_address"].dropna().str.lower())
+    if len(safes) > 1:
+        raise ValueError(f"Multiple HODL safes found for {description}: {sorted(safes)}")
+    return safes.pop() if safes else None
+
+
+def find_hodl_safe(
+    solver_name: str, reward_target: str | None, hodl_safes: DataFrame
+) -> str:
+    """HODL safe of a solver.
+
+    First matches the solver name (lowercased, with and without the "prod-"/"barn-" prefix)
+    against `solver_name_lowercase`. If that fails, matches the reward target. Raises
+    ValueError if no HODL safe is found or a match is ambiguous.
+    """
+    names = {solver_name.lower(), strip_environment_prefix(solver_name).lower()}
+    by_name = hodl_safes[hodl_safes["solver_name_lowercase"].str.lower().isin(names)]
+    safe = _unique_hodl_safe(by_name, f"solver name {solver_name}")
+    if safe is not None:
+        return safe
+
+    if reward_target is not None and not pd.isna(reward_target):
+        by_target = hodl_safes[
+            hodl_safes["reward_target"].str.lower() == reward_target.lower()
+        ]
+        safe = _unique_hodl_safe(by_target, f"reward target {reward_target}")
+        if safe is not None:
+            log.info(
+                f"HODL safe of {solver_name} matched by reward target {reward_target}."
+            )
+            return safe
+
+    raise ValueError(
+        f"Solver {solver_name} (reward target {reward_target}) has the service fee enabled "
+        f"but no HODL safe could be matched by name or reward target."
+    )
 
 
 def compute_partner_payouts(partner_and_protocol_fees: DataFrame) -> DataFrame:
@@ -629,7 +731,8 @@ def construct_payouts(
     partner_and_protocol_fees = orderbook.get_partner_and_protocol_fees(
         accounting_period=dune.period, config=config
     )
-    solver_payouts = compute_solver_payouts(data_per_solver, config)
+    hodl_safes = orderbook.get_hodl_safes(config)
+    solver_payouts = compute_solver_payouts(data_per_solver, config, hodl_safes)
     partner_payouts = compute_partner_payouts(partner_and_protocol_fees)
     exchange_rate_native_to_cow = Fraction(
         1 / data_per_solver.iloc[0]["conversion_rate_cow_to_native"]
