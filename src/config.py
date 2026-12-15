@@ -204,7 +204,7 @@ class HodlConfig:
         """Initialize HODL config."""
         return HodlConfig(
             hodl_share=Fraction(20, 100),
-            hodl_safes_table="tg_hodl_safes",
+            hodl_safes_table="stg_hodl_safes",
         )
 
 
