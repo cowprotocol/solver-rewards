@@ -193,7 +193,8 @@ class HodlConfig:
     It only applies to solvers within the CoW DAO bonding pool; equivalently, for solvers
     with the service fee enabled. For these solvers, `hodl_share` of every COW transfer goes
     to the solver's HODL safe (from the analytics db view `hodl_safes_table`) and the rest
-    to the reward target.
+    to the reward target. Exception: Tsolver has no HODL safe and receives all of its COW
+    at its reward target, even with the service fee enabled.
     """
 
     hodl_share: Fraction

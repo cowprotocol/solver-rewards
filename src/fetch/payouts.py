@@ -84,13 +84,14 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         assert (
             hodl_share == 0 or hodl_safe_address is not None
         ), f"Solver {solver_name} has hodl_share {hodl_share} but no HODL safe"
-        if (
-            solver_name and solver_name[5:] == TSOLVER_NAME
-        ):  # removing the "prod-"/"barn-" prefix
+        if solver_name and strip_environment_prefix(solver_name) == TSOLVER_NAME:
             assert reward_target == TSOLVER_REWARD_TARGET, (
                 f"{TSOLVER_NAME} reward target must be {TSOLVER_REWARD_TARGET}, "
                 f"got {reward_target}"
             )
+            assert (
+                hodl_safe_address is None and hodl_share == 0
+            ), f"{TSOLVER_NAME} must not have a HODL safe"
 
         self.solver = solver
         self.solver_name = solver_name
@@ -527,10 +528,14 @@ def compute_solver_payouts(
         data_per_solver["service_fee_enabled"] * config.reward_config.service_fee_factor
     )
 
+    # Tsolver is exempt from the HODL split: the service fee still applies, but the
+    # remaining COW goes entirely to the reward target.
     solver_payouts["hodl_safe_address"] = [
         (
             find_hodl_safe(name, reward_target, hodl_safes)
-            if pd.notna(service_fee_enabled) and bool(service_fee_enabled)
+            if pd.notna(service_fee_enabled)
+            and bool(service_fee_enabled)
+            and strip_environment_prefix(name) != TSOLVER_NAME
             else None
         )
         for name, reward_target, service_fee_enabled in zip(
