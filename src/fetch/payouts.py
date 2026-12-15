@@ -81,9 +81,9 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
 
         assert quote_reward_cow >= 0, "invalid quote_reward_cow"
         assert 0 <= hodl_share <= 1, f"invalid hodl_share {hodl_share}"
-        assert hodl_share == 0 or hodl_safe_address is not None, (
-            f"Solver {solver_name} has hodl_share {hodl_share} but no HODL safe"
-        )
+        assert (
+            hodl_share == 0 or hodl_safe_address is not None
+        ), f"Solver {solver_name} has hodl_share {hodl_share} but no HODL safe"
         if (
             solver_name and solver_name[5:] == TSOLVER_NAME
         ):  # removing the "prod-"/"barn-" prefix
@@ -195,9 +195,7 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         """
         assert amount_wei > 0, f"Can't construct non-positive transfer of {amount_wei}"
         token = Token(self.reward_token_address, 18)  # remove magic constant
-        hodl_amount = (
-            int(amount_wei * self.hodl_share) if self.hodl_safe_address else 0
-        )
+        hodl_amount = int(amount_wei * self.hodl_share) if self.hodl_safe_address else 0
         result = []
         if amount_wei - hodl_amount > 0:
             result.append(
@@ -565,7 +563,9 @@ def _unique_hodl_safe(matches: DataFrame, description: str) -> str | None:
     """The single HODL safe among `matches`, None if there is none."""
     safes = set(matches["hodl_safe_address"].dropna().str.lower())
     if len(safes) > 1:
-        raise ValueError(f"Multiple HODL safes found for {description}: {sorted(safes)}")
+        raise ValueError(
+            f"Multiple HODL safes found for {description}: {sorted(safes)}"
+        )
     return safes.pop() if safes else None
 
 
