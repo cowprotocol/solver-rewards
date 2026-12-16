@@ -1030,3 +1030,119 @@ class TestWrappedNativeTransfers(unittest.TestCase):
             str(_wrapped_t("0xTA", 1.5)),
             f"wrapped native transfer of 1.5 ({_WRAPPED}) to 0xta",
         )
+
+
+# ---------------------------------------------------------------------------
+# CIP-94: COW rewards split between reward target and HODL safe
+# ---------------------------------------------------------------------------
+
+
+class TestHodlSplit(unittest.TestCase):
+    SOLVER = "0x" + "1" * 40
+    TARGET = "0x" + "2" * 40
+    HODL = "0x" + "3" * 40
+
+    def _hodl_reward(self) -> DuneReward:
+        return DuneReward.from_csv_row(
+            {
+                "name": "prod-solver",
+                "solver_address": self.SOLVER,
+                "reward_target": self.TARGET,
+                "hodl_address": self.HODL,
+                "quote_reward": "100",
+                "quote_reward_to_reward_target": "80",
+                "quote_reward_to_hodl_address": "20",
+                "native_token_transfer": "0",
+                "cow_transfer": "1000",
+                "cow_transfer_to_reward_target": "800",
+                "cow_transfer_to_hodl_address": "200",
+                "overdraft": "",
+            }
+        )
+
+    def _compare(self, rewards, cow_transfers):
+        return compare_safe_exports(rewards, cow_transfers, [], _COW)
+
+    def test_split_transfers_match(self):
+        report = self._compare(
+            [self._hodl_reward()],
+            [
+                _cow_t(self.TARGET, 80),
+                _cow_t(self.HODL, 20),
+                _cow_t(self.TARGET, 800),
+                _cow_t(self.HODL, 200),
+            ],
+        )
+        self.assertEqual(report.issues, [])
+        self.assertAlmostEqual(report.totals.quote, 100)
+        self.assertAlmostEqual(report.totals.solve, 1000)
+        self.assertAlmostEqual(report.totals.hodl, 220)
+
+    def test_missing_hodl_transfer_is_error(self):
+        report = self._compare(
+            [self._hodl_reward()],
+            [_cow_t(self.TARGET, 80), _cow_t(self.HODL, 20), _cow_t(self.TARGET, 800)],
+        )
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("HODL safe", report.errors[0].message)
+        self.assertIn("200", report.errors[0].message)
+
+    def test_unsplit_transfer_is_error(self):
+        """Paying the full amount to the reward target is no longer valid."""
+        report = self._compare(
+            [self._hodl_reward()],
+            [_cow_t(self.TARGET, 100), _cow_t(self.TARGET, 1000)],
+        )
+        self.assertFalse(report.is_valid)
+
+    def test_without_split_columns_all_goes_to_reward_target(self):
+        reward = DuneReward.from_csv_row(
+            {
+                "name": "prod-solver",
+                "solver_address": self.SOLVER,
+                "reward_target": self.TARGET,
+                "quote_reward": "100",
+                "cow_transfer": "1000",
+            }
+        )
+        report = self._compare(
+            [reward], [_cow_t(self.TARGET, 100), _cow_t(self.TARGET, 1000)]
+        )
+        self.assertEqual(report.issues, [])
+        self.assertEqual(report.totals.hodl, 0)
+
+    def test_null_hodl_columns_from_dune_api(self):
+        """Solvers without a HODL safe: Dune returns null hodl columns."""
+        reward = DuneReward.from_csv_row(
+            {
+                "name": "prod-solver",
+                "solver_address": self.SOLVER,
+                "reward_target": self.TARGET,
+                "hodl_address": None,
+                "quote_reward": 100.0,
+                "quote_reward_to_reward_target": 100.0,
+                "quote_reward_to_hodl_address": None,
+                "cow_transfer": 1000.0,
+                "cow_transfer_to_reward_target": 1000.0,
+                "cow_transfer_to_hodl_address": None,
+            }
+        )
+        report = self._compare(
+            [reward], [_cow_t(self.TARGET, 100), _cow_t(self.TARGET, 1000)]
+        )
+        self.assertEqual(report.issues, [])
+
+    def test_hodl_amount_without_address_is_error(self):
+        reward = DuneReward.from_csv_row(
+            {
+                "name": "prod-solver",
+                "solver_address": self.SOLVER,
+                "reward_target": self.TARGET,
+                "cow_transfer": "1000",
+                "cow_transfer_to_reward_target": "800",
+                "cow_transfer_to_hodl_address": "200",
+            }
+        )
+        report = self._compare([reward], [_cow_t(self.TARGET, 800)])
+        self.assertEqual(len(report.errors), 1)
+        self.assertIn("no HODL safe address", report.errors[0].message)
