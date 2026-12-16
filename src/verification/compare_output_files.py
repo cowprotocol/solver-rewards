@@ -125,7 +125,7 @@ def parse_amount(value: object) -> float:
 
 
 @dataclass(frozen=True)
-class DuneReward:
+class DuneReward:  # pylint: disable=too-many-instance-attributes
     """A single solver's reward data from the Dune export."""
 
     name: str
