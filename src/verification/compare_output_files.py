@@ -34,6 +34,13 @@ The Dune CSV must contain at minimum:
     name, solver_address, reward_target, quote_reward,
     native_token_transfer, cow_transfer, overdraft
 
+From CIP-94 on, Dune query 2510345 also returns hodl_address,
+quote_reward_to_reward_target, quote_reward_to_hodl_address,
+cow_transfer_to_reward_target and cow_transfer_to_hodl_address: for a solver with
+a HODL safe, 20% of each COW transfer goes to the HODL safe and the rest to the
+reward target. When those columns are absent (CSVs of earlier periods), all COW is
+expected at the reward target.
+
 Exit status is 0 if no errors were found (warnings are still reported), and 1
 otherwise. A missing or unmatched transfer above the native/COW threshold is
 an error; below it, a warning.
@@ -150,6 +157,28 @@ class DuneReward:  # pylint: disable=too-many-instance-attributes
     # exchange rate of the accounting period (see cow_per_native_from_rewards).
     reimbursement_native_token: float = 0.0
     reimbursement_cow: float = 0.0
+    # CIP-94: the part of quote_reward / cow_transfer sent to the solver's HODL safe
+    # instead of its reward target. Zero (and no hodl_address) for solvers without one.
+    hodl_address: str = ""
+    quote_reward_to_hodl_address: float = 0.0
+    cow_transfer_to_hodl_address: float = 0.0
+    # The part sent to the reward target; None means all of quote_reward / cow_transfer.
+    quote_reward_to_reward_target: Optional[float] = None
+    cow_transfer_to_reward_target: Optional[float] = None
+
+    @property
+    def quote_to_reward_target(self) -> float:
+        """COW quote reward expected at the reward target."""
+        if self.quote_reward_to_reward_target is None:
+            return self.quote_reward
+        return self.quote_reward_to_reward_target
+
+    @property
+    def cow_to_reward_target(self) -> float:
+        """COW solve reward expected at the reward target."""
+        if self.cow_transfer_to_reward_target is None:
+            return self.cow_transfer
+        return self.cow_transfer_to_reward_target
 
     @property
     def solver_name(self) -> str:
@@ -165,7 +194,17 @@ class DuneReward:  # pylint: disable=too-many-instance-attributes
         solver with nothing to pay out this period; that's harmless since every
         threshold check below is gated on a nonzero amount, so an empty value here
         never needs to be matched against a transfer.
+
+        The CIP-94 split columns are optional: when ``*_to_reward_target`` is absent or
+        null, the whole amount is expected at the reward target.
         """
+
+        def optional_amount(key: str) -> Optional[float]:
+            value = row.get(key)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                return None
+            return parse_amount(value)
+
         return cls(
             name=row.get("name") or "",
             solver_address=(row.get("solver_address") or "").strip().lower(),
@@ -178,6 +217,19 @@ class DuneReward:  # pylint: disable=too-many-instance-attributes
                 row.get("reimbursement_native_token")
             ),
             reimbursement_cow=parse_amount(row.get("reimbursement_cow")),
+            hodl_address=(row.get("hodl_address") or "").strip().lower(),
+            quote_reward_to_hodl_address=parse_amount(
+                row.get("quote_reward_to_hodl_address")
+            ),
+            cow_transfer_to_hodl_address=parse_amount(
+                row.get("cow_transfer_to_hodl_address")
+            ),
+            quote_reward_to_reward_target=optional_amount(
+                "quote_reward_to_reward_target"
+            ),
+            cow_transfer_to_reward_target=optional_amount(
+                "cow_transfer_to_reward_target"
+            ),
         )
 
 
@@ -390,7 +442,8 @@ def apply_overdraft_deductions(
     overdrafts contract, keyed by lower-case solver address, in native token units)
     plus the overdraft of this period. The payout script withholds it from the
     transfers of the solver: the native token transfer first, then the COW transfers
-    (the quote reward, then the solve reward), valued at `cow_per_native`. Transfers
+    to the reward target (the quote reward, then the solve reward), then those to the
+    HODL safe (CIP-94, same order), valued at `cow_per_native`. Transfers
     below MIN_NATIVE_TRANSFER or MIN_COW_TRANSFER are never sent, so nothing is
     withheld from them. Nothing is withheld either if that would repay less than
     MIN_NATIVE_TRANSFER.
@@ -408,8 +461,10 @@ def apply_overdraft_deductions(
         left = []
         for amount, rate, min_transfer in (
             (reward.native_token_transfer, 1.0, MIN_NATIVE_TRANSFER),
-            (reward.quote_reward, cow_per_native, MIN_COW_TRANSFER),
-            (reward.cow_transfer, cow_per_native, MIN_COW_TRANSFER),
+            (reward.quote_to_reward_target, cow_per_native, MIN_COW_TRANSFER),
+            (reward.cow_to_reward_target, cow_per_native, MIN_COW_TRANSFER),
+            (reward.quote_reward_to_hodl_address, cow_per_native, MIN_COW_TRANSFER),
+            (reward.cow_transfer_to_hodl_address, cow_per_native, MIN_COW_TRANSFER),
         ):
             if amount < min_transfer or repaid >= owed:
                 left.append(amount)
@@ -427,8 +482,12 @@ def apply_overdraft_deductions(
             replace(
                 reward,
                 native_token_transfer=left[0],
-                quote_reward=left[1],
-                cow_transfer=left[2],
+                quote_reward=left[1] + left[3],
+                cow_transfer=left[2] + left[4],
+                quote_reward_to_reward_target=left[1],
+                cow_transfer_to_reward_target=left[2],
+                quote_reward_to_hodl_address=left[3],
+                cow_transfer_to_hodl_address=left[4],
                 overdraft=-max(balance_change, 0.0),
             )
         )
@@ -456,6 +515,8 @@ class SolverTotals:
     solve: float = 0.0
     overdraft: float = 0.0
     overdraft_repaid: float = 0.0
+    # The part of quote + solve sent to HODL safes (CIP-94), already counted in them.
+    hodl: float = 0.0
 
 
 @dataclass
@@ -714,7 +775,9 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
                 return remaining_overdrafts.pop(i)
         return None
 
-    def cow_reward_found(reward: DuneReward, kind: str) -> Callable[[Transfer], None]:
+    def cow_reward_found(
+        reward: DuneReward, kind: str, to_hodl: bool = False
+    ) -> Callable[[Transfer], None]:
         def record(t: Transfer) -> None:
             if t.token_address != cow_token_address:
                 report.error(
@@ -722,6 +785,9 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
                     f"expected {cow_token_address}"
                 )
             totals = report.solver_totals[reward.solver_name]
+            if to_hodl:
+                totals.hodl += t.amount
+                report.totals.hodl += t.amount
             if kind == "quote":
                 totals.quote += t.amount
                 report.totals.quote += t.amount
@@ -750,27 +816,43 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
 
         return record
 
+    def expect_cow_reward(
+        reward: DuneReward, kind: str, amount: float, to_hodl: bool
+    ) -> None:
+        """Expect a COW reward transfer to the reward target or to the HODL safe."""
+        if amount <= 0:
+            return
+        if to_hodl and not reward.hodl_address:
+            report.error(
+                f"{reward.name}: Dune reports a {kind} reward of {amount} COW for the "
+                "HODL safe, but no HODL safe address"
+            )
+            return
+        receiver = reward.hodl_address if to_hodl else reward.reward_target
+        to_safe = " (HODL safe)" if to_hodl else ""
+        record = cow_reward_found(reward, kind, to_hodl)
+        expect(
+            _Expected(
+                message=f"{reward.name}: missing {kind} reward transfer of {amount} "
+                f"COW to {receiver}{to_safe}",
+                description=f"{reward.name}: {kind} reward transfer (COW){to_safe}",
+                receivers=(receiver,),
+                amount=amount,
+                token_type="erc20",
+                pool=remaining_cow,
+                threshold=cow_threshold,
+                minimum=MIN_COW_TRANSFER,
+                on_found=record,
+                on_mismatch=record,
+            )
+        )
+
     for reward in dune_rewards:
         report.solver_totals.setdefault(reward.solver_name, SolverTotals())
 
-        # 1. Quote reward (COW).
-        if reward.quote_reward > 0:
-            record_quote = cow_reward_found(reward, "quote")
-            expect(
-                _Expected(
-                    message=f"{reward.name}: missing quote reward transfer of "
-                    f"{reward.quote_reward} COW to {reward.reward_target}",
-                    description=f"{reward.name}: quote reward transfer (COW)",
-                    receivers=(reward.reward_target,),
-                    amount=reward.quote_reward,
-                    token_type="erc20",
-                    pool=remaining_cow,
-                    threshold=cow_threshold,
-                    minimum=MIN_COW_TRANSFER,
-                    on_found=record_quote,
-                    on_mismatch=record_quote,
-                )
-            )
+        # 1. Quote reward (COW), split between reward target and HODL safe (CIP-94).
+        expect_cow_reward(reward, "quote", reward.quote_to_reward_target, False)
+        expect_cow_reward(reward, "quote", reward.quote_reward_to_hodl_address, True)
 
         # 2. Native transfer, to the reward target or else to the solver address.
         if reward.native_token_transfer > 0:
@@ -791,24 +873,9 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
                 )
             )
 
-        # 3. Solve reward (COW).
-        if reward.cow_transfer > 0:
-            record_solve = cow_reward_found(reward, "solve")
-            expect(
-                _Expected(
-                    message=f"{reward.name}: missing solve reward transfer of "
-                    f"{reward.cow_transfer} COW to {reward.reward_target}",
-                    description=f"{reward.name}: solve reward transfer (COW)",
-                    receivers=(reward.reward_target,),
-                    amount=reward.cow_transfer,
-                    token_type="erc20",
-                    pool=remaining_cow,
-                    threshold=cow_threshold,
-                    minimum=MIN_COW_TRANSFER,
-                    on_found=record_solve,
-                    on_mismatch=record_solve,
-                )
-            )
+        # 3. Solve reward (COW), split between reward target and HODL safe (CIP-94).
+        expect_cow_reward(reward, "solve", reward.cow_to_reward_target, False)
+        expect_cow_reward(reward, "solve", reward.cow_transfer_to_hodl_address, True)
 
         # 4. Overdraft (solver owes the protocol; reward.overdraft is negative).
         if remaining_overdrafts is not None and reward.overdraft < 0:
@@ -1036,12 +1103,15 @@ def print_report(report: ComparisonReport) -> None:
         print(
             f"   quote: {totals.quote:,.2f}, native: {totals.native:,.4f}, "
             f"solve: {totals.solve:,.2f}"
+            + (f" (of which to HODL safe: {totals.hodl:,.2f})" if totals.hodl else "")
         )
 
     print()
     print(f"   Total quote rewards:   {report.totals.quote:,.2f} COW")
     print(f"   Total native transfer: {report.totals.native:,.4f} ETH")
     print(f"   Total solve rewards:   {report.totals.solve:,.2f} COW")
+    if report.totals.hodl:
+        print(f"   Of which to HODL safes: {report.totals.hodl:,.2f} COW")
     if report.totals.overdraft:
         print(f"   Total overdraft:       {report.totals.overdraft:,.4f} ETH")
     if report.totals.overdraft_repaid:
