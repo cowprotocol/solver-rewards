@@ -46,7 +46,7 @@ class RewardConfig:
     @staticmethod
     def from_network(network: Network) -> RewardConfig:
         """Initialize reward config for a given network."""
-        service_fee_factor = Fraction(15, 100)
+        service_fee_factor = Fraction(10, 100)
         reward_token_address = Address("0xDEf1CA1fb7FBcDC777520aa7f396b4E015F497aB")
         match network:
             case Network.MAINNET:
