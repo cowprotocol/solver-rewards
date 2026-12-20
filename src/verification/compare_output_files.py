@@ -52,48 +52,35 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, TypeVar
 
+from src.networks import (
+    MIN_COW_TRANSFER as _MIN_COW_TRANSFER_ATOMS,
+    MIN_NATIVE_TOKEN_TRANSFER as _MIN_NATIVE_TOKEN_TRANSFER_ATOMS,
+    WRAPPED_NATIVE_TOKEN_ADDRESSES as _WRAPPED_NATIVE_TOKEN_ADDRESSES,
+    Network,
+)
+
 # COW is deployed at the same address on every supported network.
 COW_TOKEN_ADDRESS = "0xdef1ca1fb7fbcdc777520aa7f396b4e015f497ab"
 
-# Networks the rewards may be generated for (kept in sync with src.config.Network,
-# duplicated here rather than imported so this script has no hard dependency on
-# unrelated environment variables such as NODE_URL when only doing CSV comparison).
-NETWORKS = (
-    "mainnet",
-    "gnosis",
-    "arbitrum",
-    "base",
-    "avalanche",
-    "polygon",
-    "bnb",
-    "plasma",
-    "ink",
-    "robinhood",
-)
+# Networks, wrapped native tokens and minimum transfers come from src.networks, the same
+# values the payout script uses (src.config.PaymentConfig). That module reads no environment,
+# so this script still runs without unrelated variables such as NODE_URL when only doing CSV
+# comparison.
+NETWORKS = tuple(network.value for network in Network)
 
-# Wrapped native token per network (kept in sync with
-# src.config.PaymentConfig.wrapped_native_token_address, duplicated for the same reason as
-# NETWORKS). The payout script sends the protocol fee, the partner fee tax and the fees of
-# partners in ProtocolFeeConfig.partners_with_wrapped_native_transfers in this token, as
-# ERC-20 transfers inside the native-transfer multisend.
+# Wrapped native token per network. The payout script sends the protocol fee, the partner fee
+# tax and the fees of partners in ProtocolFeeConfig.partners_with_wrapped_native_transfers in
+# this token, as ERC-20 transfers inside the native-transfer multisend.
 WRAPPED_NATIVE_TOKEN_ADDRESSES = {
-    "mainnet": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
-    "gnosis": "0xe91d153e0b41518a2ce8dd3d7944fa863463a97d",
-    "arbitrum": "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
-    "base": "0x4200000000000000000000000000000000000006",
-    "avalanche": "0xb31f66aa3c1e785363f0875a1b74e27b85fd66c7",
-    "polygon": "0x0d500b1d8e8ef31e21c99d1db9a6444d3adf1270",
-    "bnb": "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",
-    "plasma": "0x6100e367285b01f48d07953803a2d8dca5d19873",
-    "ink": "0x4200000000000000000000000000000000000006",
-    "robinhood": "0x0bd7d308f8e1639fab988df18a8011f41eacad73",
+    network.value: address
+    for network, address in _WRAPPED_NATIVE_TOKEN_ADDRESSES.items()
 }
 
-# The payout script drops transfers below these amounts instead of sending them (kept in
-# sync with src.config.PaymentConfig.min_cow_transfer / min_native_token_transfer). An
-# expected transfer below them that is missing is therefore skipped, not reported.
-MIN_COW_TRANSFER = 1.0
-MIN_NATIVE_TRANSFER = 10**6 / 10**18
+# The payout script drops transfers below these amounts instead of sending them. An expected
+# transfer below them that is missing is therefore skipped, not reported. In whole tokens,
+# as every amount in this script.
+MIN_COW_TRANSFER = _MIN_COW_TRANSFER_ATOMS / 10**18
+MIN_NATIVE_TRANSFER = _MIN_NATIVE_TOKEN_TRANSFER_ATOMS / 10**18
 
 # A missing or unmatched transfer above these amounts is an error; below, a warning.
 DEFAULT_COW_THRESHOLD = 1.0
@@ -1174,7 +1161,6 @@ def main(  # pylint: disable=too-many-branches,too-many-locals,cyclic-import
             print("error: dune_csv and --start are mutually exclusive", file=sys.stderr)
             return 2
         # Local import: auto-fetch mode is the only path that needs dune_client/src.config.
-        from src.config import Network  # pylint: disable=import-outside-toplevel
         from src.models.accounting_period import (  # pylint: disable=import-outside-toplevel
             AccountingPeriod,
         )

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from enum import Enum
 from fractions import Fraction
 from pathlib import Path
 
@@ -14,24 +13,18 @@ from dune_client.types import Address
 from safe_eth.eth.ethereum_network import EthereumNetwork
 from web3 import Web3
 
+from src import networks
+from src.networks import (
+    MIN_COW_TRANSFER,
+    MIN_NATIVE_TOKEN_TRANSFER,
+    WRAPPED_NATIVE_TOKEN_ADDRESSES,
+)
+
 load_dotenv()
 
-
-class Network(Enum):
-    """Network class for networks supported by the accounting."""
-
-    # As the script is proposing COW transfers for all chains on mainnet based on a nonce shift
-    # that is chain-dependent
-    MAINNET = "mainnet"
-    BASE = "base"
-    ARBITRUM_ONE = "arbitrum"
-    BNB = "bnb"
-    AVALANCHE = "avalanche"
-    POLYGON = "polygon"
-    GNOSIS = "gnosis"
-    PLASMA = "plasma"
-    INK = "ink"
-    ROBINHOOD = "robinhood"
+# Defined in src.networks, which needs no environment; the rest of the code imports it from
+# here.
+Network = networks.Network
 
 
 @dataclass(frozen=True)
@@ -369,53 +362,33 @@ class PaymentConfig:
                 payment_network = EthereumNetwork.MAINNET
                 short_name = "eth"
 
-                wrapped_native_token_address = Web3.to_checksum_address(
-                    "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
-                )
                 wrapped_eth_address = Address(
                     "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 1 * 10**18  # 1 COW
 
             case Network.GNOSIS:
                 payment_network = EthereumNetwork.GNOSIS
                 short_name = "gno"
 
-                wrapped_native_token_address = Web3.to_checksum_address(
-                    "0xe91d153e0b41518a2ce8dd3d7944fa863463a97d"
-                )
                 wrapped_eth_address = Address(
                     "0x6a023ccd1ff6f2045c3309768ead9e68f978f6e1"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.ARBITRUM_ONE:
                 payment_network = EthereumNetwork.ARBITRUM_ONE
                 short_name = "arb1"
 
-                wrapped_native_token_address = Web3.to_checksum_address(
-                    "0x82af49447d8a07e3bd95bd0d56f35241523fbab1"
-                )
                 wrapped_eth_address = Address(
                     "0x82af49447d8a07e3bd95bd0d56f35241523fbab1"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.BASE:
                 payment_network = EthereumNetwork.BASE
                 short_name = "base"
 
-                wrapped_native_token_address = Web3.to_checksum_address(
-                    "0x4200000000000000000000000000000000000006"
-                )
                 wrapped_eth_address = Address(
                     "0x4200000000000000000000000000000000000006"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.AVALANCHE:
                 payment_network = EthereumNetwork.AVALANCHE_C_CHAIN
@@ -424,14 +397,9 @@ class PaymentConfig:
                 cow_token_address = Address(  # dummy address
                     "0x0000000000000000000000000000000000000006"
                 )
-                wrapped_native_token_address = Web3.to_checksum_address(  # wrapped AVAX
-                    "0xB31f66AA3C1e785363F0875A1B74E27b85FD66c7"
-                )
                 wrapped_eth_address = Address(  # real address
                     "0x49D5c2BdFfac6CE2BFdB6640F4F80f226bc10bAB"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.POLYGON:
                 payment_network = EthereumNetwork.POLYGON
@@ -440,14 +408,9 @@ class PaymentConfig:
                 cow_token_address = Address(  # dummy address
                     "0x0000000000000000000000000000000000000006"
                 )
-                wrapped_native_token_address = Web3.to_checksum_address(  # wrapped POL
-                    "0x0d500B1d8E8eF31E21C99d1Db9A6444d3ADf1270"
-                )
                 wrapped_eth_address = Address(  # real address
                     "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.BNB:
                 payment_network = EthereumNetwork.BNB_SMART_CHAIN_MAINNET
@@ -456,14 +419,9 @@ class PaymentConfig:
                 cow_token_address = Address(  # dummy address
                     "0x0000000000000000000000000000000000000006"
                 )
-                wrapped_native_token_address = Web3.to_checksum_address(  # wrapped BNB
-                    "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"
-                )
                 wrapped_eth_address = Address(  # real address
                     "0x4db5a66e937a9f4473fa95b1caf1d1e1d62e29ea"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.PLASMA:
                 payment_network = EthereumNetwork.PLASMA_MAINNET
@@ -472,14 +430,9 @@ class PaymentConfig:
                 cow_token_address = Address(  # dummy address
                     "0x0000000000000000000000000000000000000006"
                 )
-                wrapped_native_token_address = Web3.to_checksum_address(  # wrapped XPL
-                    "0x6100e367285b01f48d07953803a2d8dca5d19873"
-                )
                 wrapped_eth_address = Address(  # real address
                     "0x9895d81bb462a195b4922ed7de0e3acd007c32cb"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.INK:
                 payment_network = EthereumNetwork.INK
@@ -488,14 +441,9 @@ class PaymentConfig:
                 cow_token_address = Address(  # dummy address
                     "0x0000000000000000000000000000000000000006"
                 )
-                wrapped_native_token_address = Web3.to_checksum_address(  # wrapped ETH
-                    "0x4200000000000000000000000000000000000006"
-                )
                 wrapped_eth_address = Address(  # real address
                     "0x4200000000000000000000000000000000000006"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
 
             case Network.ROBINHOOD:
                 payment_network = EthereumNetwork.ROBINHOOD_CHAIN
@@ -504,16 +452,15 @@ class PaymentConfig:
                 cow_token_address = Address(  # dummy address
                     "0x0000000000000000000000000000000000000006"
                 )
-                wrapped_native_token_address = Web3.to_checksum_address(  # wrapped ETH
-                    "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73"
-                )
                 wrapped_eth_address = Address(  # real address
                     "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73"
                 )
-                min_native_token_transfer = 10**6
-                min_cow_transfer = 10**18  # 1 COW
             case _:
                 raise ValueError(f"No payment config set up for network {network}.")
+
+        wrapped_native_token_address = Web3.to_checksum_address(
+            WRAPPED_NATIVE_TOKEN_ADDRESSES[network]
+        )
 
         safe_queue_url_cow = (
             f"https://app.safe.global/transactions/queue?safe=eth:"
@@ -537,8 +484,8 @@ class PaymentConfig:
             verification_docs_url=docs_url,
             wrapped_native_token_address=wrapped_native_token_address,
             wrapped_eth_address=wrapped_eth_address,
-            min_native_token_transfer=min_native_token_transfer,
-            min_cow_transfer=min_cow_transfer,
+            min_native_token_transfer=MIN_NATIVE_TOKEN_TRANSFER,
+            min_cow_transfer=MIN_COW_TRANSFER,
         )
 
 
