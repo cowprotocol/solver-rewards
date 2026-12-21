@@ -42,6 +42,7 @@ def prepend_unwrap_if_necessary(
     wrapped_native_token: ChecksumAddress,
     skip_validation: bool = False,
     wrapped_amount: int | None = None,
+    eth_needed: int | None = None,
 ) -> list[MultiSendTx]:
     """
     Given a list of multisend transactions, this checks
@@ -52,6 +53,9 @@ def prepend_unwrap_if_necessary(
     it checks if the total outgoing ETH is sufficient
     and unwraps entire WETH balance when it isn't.
     Raises if the ETH + WETH balance is still insufficient.
+    The outgoing ETH is the total value of the transactions, unless eth_needed
+    is given. This is for transactions whose value comes back to the Safe
+    (overdraft repayments), so that the total value overstates what is needed.
     """
     if wrapped_amount is None:
         # case of COW transfers
@@ -59,7 +63,8 @@ def prepend_unwrap_if_necessary(
 
     eth_balance = client.get_balance(web3.to_checksum_address(safe_address))
     # Amount of outgoing ETH from transfer
-    eth_needed = sum(t.value for t in transactions)
+    if eth_needed is None:
+        eth_needed = sum(t.value for t in transactions)
     weth_needed = wrapped_amount
     if eth_balance < eth_needed:
         weth = weth9(client.w3, wrapped_native_token)

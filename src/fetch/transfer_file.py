@@ -13,6 +13,7 @@ import urllib.parse
 import certifi
 from dune_client.client import DuneClient
 from dune_client.file.interface import FileIO
+from dune_client.types import Address
 from eth_typing import URI
 from safe_eth.eth.ethereum_client import EthereumClient
 from safe_eth.eth.ethereum_network import EthereumNetwork
@@ -20,11 +21,12 @@ from slack.web.client import WebClient
 
 from src.config import AccountingConfig, Network
 from src.fetch.dune import DuneFetcher
+from src.fetch.overdrafts import fetch_overdraft_payouts_safe
 from src.fetch.payouts import construct_payouts
 from src.logger import log_saver, set_log
 from src.models.accounting_period import AccountingPeriod
 from src.models.transfer import Transfer, CSVTransfer
-from src.models.overdraft import Overdraft
+from src.models.overdraft import Overdraft, OverdraftRepayment
 from src.multisend import (
     post_empty_transaction,
     post_multisend,
@@ -62,6 +64,8 @@ def dashboard_url(period: AccountingPeriod, config: AccountingConfig) -> str:
 def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-arguments
     transfers_cow: list[Transfer],
     transfers_native: list[Transfer],
+    overdrafts: list[Overdraft],
+    overdraft_repayments: list[OverdraftRepayment],
     period: AccountingPeriod,
     config: AccountingConfig,
     send_to_slack: bool = False,
@@ -70,7 +74,9 @@ def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-a
 ) -> None:
     """
     Entry point to manual creation of rewards payout transaction.
-    This function generates the CSV transfer file to be pasted into the COW Safe app
+    This function generates the CSV transfer file to be pasted into the COW Safe app,
+    and a CSV file with the calls to make on the overdrafts contract: `addOverdraft`
+    with the amount as argument, `payOverdraft` with the amount as value.
     """
 
     csv_transfers_cow = [asdict(CSVTransfer.from_transfer(t)) for t in transfers_cow]
@@ -87,7 +93,23 @@ def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-a
         f"transfers-{config.io_config.network.value}-{period}-NATIVE.csv",
     )
 
+    csv_overdrafts = [
+        {"function": "addOverdraft", "solver": o.account.address, "amount_wei": o.wei}
+        for o in overdrafts
+    ] + [
+        {"function": "payOverdraft", "solver": r.account.address, "amount_wei": r.wei}
+        for r in overdraft_repayments
+    ]
+    FileIO(config.io_config.csv_output_dir).write_csv(
+        csv_overdrafts,
+        f"overdrafts-{config.io_config.network.value}-{period}.csv",
+    )
+
     print(Transfer.summarize(transfers_cow + transfers_native))
+    print(
+        f"Overdrafts: {len(overdrafts)} new, {len(overdraft_repayments)} repaid from "
+        "amounts withheld in the transfers above."
+    )
     print("Please cross check these results with the dashboard linked above.\n")
 
     if send_to_slack:
@@ -105,10 +127,35 @@ def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-a
         )
 
 
-def auto_propose(
+def native_reserve_for_repayments(
+    overdraft_repayments: list[OverdraftRepayment], config: AccountingConfig
+) -> int:
+    """Native token balance the payment safe needs for the overdraft repayments.
+
+    A repayment sends its amount in the native token to the overdrafts contract, which
+    forwards it to its payouts safe. If that is the payment safe itself, each repayment
+    comes back immediately and the safe only needs the largest one. Otherwise it needs
+    their sum.
+    """
+    if not overdraft_repayments:
+        return 0
+    repayments = [repayment.wei for repayment in overdraft_repayments]
+    payment_safe = Address(config.payment_config.payment_safe_address_native)
+    overdraft_payouts_safe = fetch_overdraft_payouts_safe(config)
+    if overdraft_payouts_safe == payment_safe:
+        return max(repayments)
+    log.warning(
+        f"Overdraft repayments go to {overdraft_payouts_safe}, "
+        f"not to the payment safe {payment_safe}."
+    )
+    return sum(repayments)
+
+
+def auto_propose(  # pylint: disable=too-many-arguments, too-many-positional-arguments
     transfers_cow: list[Transfer],
     transfers_native: list[Transfer],
     overdrafts: list[Overdraft],
+    overdraft_repayments: list[OverdraftRepayment],
     log_saver_obj: PrintStore,
     slack_client: WebClient,
     dry_run: bool,
@@ -120,9 +167,9 @@ def auto_propose(
     This function encodes the multisend of reward transfers and posts
     the transaction to the COW TEAM SAFE from the proposer account.
     It also posts a separate transaction in the overdrafts contract
-    that updates the relevant entries by adding this week's overdrafts.
+    that updates the relevant entries by adding this week's overdrafts and
+    by repaying the overdrafts withheld from the transfers of solvers.
     """
-    # pylint: disable=too-many-arguments,too-many-positional-arguments
 
     # Check for required env vars early
     # so not to wait for query execution to realize it's not available.
@@ -151,19 +198,34 @@ def auto_propose(
         if t.token == wrapped_native_token:
             wrapped_amount += t.amount_wei
 
+    # Overdraft repayments are paid in the native token by the overdrafts
+    # transaction, which is executed after the native transfers. The unwrap of the
+    # native transfers transaction therefore has to cover them as well.
+    native_transfer_txs = [t.as_multisend_tx() for t in transfers_native]
     transactions_native = prepend_unwrap_if_necessary(
         client,
         config.payment_config.payment_safe_address_native,
         wrapped_native_token=config.payment_config.wrapped_native_token_address,
-        transactions=[t.as_multisend_tx() for t in transfers_native],
+        transactions=native_transfer_txs,
         skip_validation=True,
         wrapped_amount=wrapped_amount,
+        eth_needed=sum(tx.value for tx in native_transfer_txs)
+        + native_reserve_for_repayments(overdraft_repayments, config),
     )
 
-    ovedrafts_txs = [ov.as_multisend_tx() for ov in overdrafts]
+    ovedrafts_txs = [ov.as_multisend_tx() for ov in overdrafts] + [
+        r.as_multisend_tx() for r in overdraft_repayments
+    ]
 
     if len(transactions_native) > len(transfers_native):
         log_saver_obj.print("Prepended WETH unwrap", Category.GENERAL)
+    if overdraft_repayments:
+        log_saver_obj.print(
+            f"The overdrafts transaction repays {len(overdraft_repayments)} "
+            f"overdraft(s), {sum(r.wei for r in overdraft_repayments) / 10**18} native "
+            "token units in total, withheld from the transfers of these solvers.",
+            Category.OVERDRAFT,
+        )
 
     log_saver_obj.print(
         "Instructions for verifying the payout transaction can be found at\n"
@@ -235,7 +297,8 @@ def auto_propose(
                 see {config.payment_config.safe_queue_url_native}.\n
                 Native transfers on {config.dune_config.dune_blockchain} with nonce {nonce_native},
                 see {config.payment_config.safe_queue_url_native}.\n
-                Overdrafts on {config.dune_config.dune_blockchain} with nonce {nonce_overdrafts},
+                Overdrafts ({len(overdrafts)} new, {len(overdraft_repayments)} repaid) on
+                {config.dune_config.dune_blockchain} with nonce {nonce_overdrafts},
                 see {config.payment_config.safe_queue_url_native}.\n
                 More details in thread"""
             ),
@@ -277,6 +340,7 @@ def main() -> None:
 
     payout_transfers_temp = payout_temp.transfers
     payout_overdrafts = payout_temp.overdrafts
+    payout_overdraft_repayments = payout_temp.overdraft_repayments
 
     payout_transfers_cow = []
     payout_transfers_native = []
@@ -301,6 +365,7 @@ def main() -> None:
             transfers_cow=payout_transfers_cow,
             transfers_native=payout_transfers_native,
             overdrafts=payout_overdrafts,
+            overdraft_repayments=payout_overdraft_repayments,
             log_saver_obj=log_saver,
             slack_client=slack_client,
             dry_run=args.dry_run,
@@ -317,6 +382,8 @@ def main() -> None:
         manual_propose(
             transfers_cow=payout_transfers_cow,
             transfers_native=payout_transfers_native,
+            overdrafts=payout_overdrafts,
+            overdraft_repayments=payout_overdraft_repayments,
             period=dune.period,
             config=config,
             send_to_slack=args.send_to_slack,
@@ -327,6 +394,8 @@ def main() -> None:
         manual_propose(
             transfers_cow=payout_transfers_cow,
             transfers_native=payout_transfers_native,
+            overdrafts=payout_overdrafts,
+            overdraft_repayments=payout_overdraft_repayments,
             period=dune.period,
             config=config,
         )
