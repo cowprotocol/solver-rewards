@@ -34,8 +34,8 @@ network. The payout script reads the outstanding overdraft of every solver from 
 contract (through `NODE_URL`), adds the overdraft of the current period, if any, and
 withholds the total from the transfers of the solver: first from its native token
 transfers, then from its COW transfers, valued at the exchange rate of the accounting
-period. Nothing is withheld from the transfers of a token if that would be less than the
-minimum transfer of that token, or repay less than the minimum native token transfer.
+period. Nothing is withheld if that would repay less than the minimum native token
+transfer.
 
 For a solver with a HODL safe, the share of the HODL safe is the share of the COW rewards
 before the overdraft is withheld, and the overdraft is withheld from the COW transfers to

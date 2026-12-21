@@ -64,26 +64,12 @@ class OverdraftRepayment:
     Repayment of a solver's overdraft, withheld from the solver's transfers.
 
     `wei` is the amount by which the overdraft in the overdrafts contract is reduced.
-    `withheld_native_wei` is the amount of the native token and `withheld_cow_wei` the
-    amount of COW withheld from the transfers of the solver.
     """
 
     period: AccountingPeriod
     account: Address
     name: str
     wei: int
-    withheld_native_wei: int
-    withheld_cow_wei: int
-
-    @property
-    def withheld_native(self) -> float:
-        """Returns the withheld native token in units"""
-        return self.withheld_native_wei / 10**18
-
-    @property
-    def withheld_cow(self) -> float:
-        """Returns the withheld COW in units"""
-        return self.withheld_cow_wei / 10**18
 
     @property
     def eth(self) -> float:
@@ -109,7 +95,5 @@ class OverdraftRepayment:
     def __str__(self) -> str:
         return (
             f"OverdraftRepayment(solver={self.account} ({self.name}),"
-            f"period={self.period},repaid={self.eth} native token units,"
-            f"withheld={self.withheld_native} native token units and "
-            f"{self.withheld_cow} COW)"
+            f"period={self.period},repaid={self.eth} native token units)"
         )

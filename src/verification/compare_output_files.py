@@ -379,34 +379,6 @@ def cow_per_native_from_rewards(rewards: list[DuneReward]) -> Optional[float]:
     return median(ratios) if ratios else None
 
 
-def _withhold(
-    amounts: list[float], owed: float, rate: float, min_transfer: float
-) -> tuple[list[float], float]:
-    """Withholds `owed` (in native token units) from `amounts` of one token, in order.
-
-    `rate` is the number of tokens per native token. Amounts below `min_transfer` are
-    never sent, so nothing is withheld from them. Nothing is withheld at all if that
-    would be less than `min_transfer` or repay less than MIN_NATIVE_TRANSFER.
-
-    Returns the amounts that are left and the amount repaid in native token units.
-    """
-    remaining = owed
-    left = []
-    withheld = 0.0
-    for amount in amounts:
-        if amount < min_transfer or remaining <= 0:
-            left.append(amount)
-            continue
-        deduction = min(amount, remaining * rate)
-        remaining -= deduction / rate
-        withheld += deduction
-        left.append(amount - deduction)
-    repaid = owed - max(remaining, 0.0)
-    if withheld < min_transfer or repaid < MIN_NATIVE_TRANSFER:
-        return amounts, 0.0
-    return left, repaid
-
-
 def apply_overdraft_deductions(
     rewards: list[DuneReward],
     outstanding_overdrafts: dict[str, float],
@@ -420,8 +392,7 @@ def apply_overdraft_deductions(
     transfers of the solver: the native token transfer first, then the COW transfers
     (the quote reward, then the solve reward), valued at `cow_per_native`. Transfers
     below MIN_NATIVE_TRANSFER or MIN_COW_TRANSFER are never sent, so nothing is
-    withheld from them. Nothing is withheld from the transfers of a token either if
-    that would be less than the minimum transfer of that token or repay less than
+    withheld from them. Nothing is withheld either if that would repay less than
     MIN_NATIVE_TRANSFER.
 
     Returns the rewards with the reduced transfers and the part of this period's
@@ -433,17 +404,20 @@ def apply_overdraft_deductions(
     for reward in rewards:
         new_overdraft = max(0.0, -reward.overdraft)
         owed = outstanding_overdrafts.get(reward.solver_address, 0.0) + new_overdraft
-        (native,), repaid_native = _withhold(
-            [reward.native_token_transfer], owed, 1.0, MIN_NATIVE_TRANSFER
-        )
-        (quote, cow), repaid_cow = _withhold(
-            [reward.quote_reward, reward.cow_transfer],
-            owed - repaid_native,
-            cow_per_native,
-            MIN_COW_TRANSFER,
-        )
-        repaid = repaid_native + repaid_cow
-        if repaid == 0:
+        repaid = 0.0
+        left = []
+        for amount, rate, min_transfer in (
+            (reward.native_token_transfer, 1.0, MIN_NATIVE_TRANSFER),
+            (reward.quote_reward, cow_per_native, MIN_COW_TRANSFER),
+            (reward.cow_transfer, cow_per_native, MIN_COW_TRANSFER),
+        ):
+            if amount < min_transfer or repaid >= owed:
+                left.append(amount)
+                continue
+            deduction = min(amount, (owed - repaid) * rate)
+            repaid += deduction / rate
+            left.append(amount - deduction)
+        if repaid < MIN_NATIVE_TRANSFER:
             adjusted.append(reward)
             continue
         balance_change = new_overdraft - repaid
@@ -452,9 +426,9 @@ def apply_overdraft_deductions(
         adjusted.append(
             replace(
                 reward,
-                native_token_transfer=native,
-                quote_reward=quote,
-                cow_transfer=cow,
+                native_token_transfer=left[0],
+                quote_reward=left[1],
+                cow_transfer=left[2],
                 overdraft=-max(balance_change, 0.0),
             )
         )

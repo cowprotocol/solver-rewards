@@ -306,95 +306,19 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
         return result
 
 
-@dataclass(frozen=True)
-class OverdraftDeduction:
-    """Result of withholding an overdraft from the transfers of one solver."""
-
-    # The transfers that are still paid out
-    transfers: list[Transfer]
-    # The part of the overdraft that is repaid, in wei of the native token
-    repaid_wei: int
-    # The amount of the native token withheld from the transfers
-    withheld_native_wei: int
-    # The amount of COW withheld from the transfers
-    withheld_cow_wei: int
-
-
-@dataclass(frozen=True)
-class SolverSettlement:
-    """Transfers of one solver and the change of its overdraft in the contract."""
-
-    transfers: list[Transfer]
-    overdraft: Overdraft | None = None
-    repayment: OverdraftRepayment | None = None
-
-
-def withhold_from_transfers(
-    transfers: list[Transfer],
-    owed_wei: int,
-    exchange_rate: Fraction,
-    min_transfer: int,
-    min_repayment: int,
-) -> tuple[list[Transfer], int, int]:
-    """Withhold an amount owed in the native token from the transfers of one token.
-
-    The transfers are reduced in the order given until `owed_wei` is covered or
-    nothing is left to withhold. `exchange_rate` is the number of tokens equivalent
-    to one unit of the native token. Transfers below `min_transfer` are never paid
-    out, so nothing is withheld from them. Nothing is withheld at all if that would
-    be less than `min_transfer`, or repay less than `min_repayment`.
-
-    Returns the transfers that are still paid out, the amount withheld from the
-    transfers, and the amount repaid with it in wei of the native token.
-    """
-    outstanding_wei = owed_wei
-    withheld_wei = 0
-    remaining_transfers: list[Transfer] = []
-    for transfer in transfers:
-        if transfer.amount_wei < min_transfer:
-            remaining_transfers.append(transfer)
-            continue
-        transfer_value_wei = floor(transfer.amount_wei / exchange_rate)
-        if outstanding_wei >= transfer_value_wei:
-            withheld = transfer.amount_wei
-            outstanding_wei -= transfer_value_wei
-        else:
-            # Rounded up
-            withheld = ceil(outstanding_wei * exchange_rate)
-            outstanding_wei = 0
-        withheld_wei += withheld
-        if transfer.amount_wei > withheld:
-            remaining_transfers.append(
-                Transfer(
-                    token=transfer.token,
-                    recipient=transfer.recipient,
-                    amount_wei=transfer.amount_wei - withheld,
-                )
-            )
-
-    repaid_wei = owed_wei - outstanding_wei
-    if withheld_wei < min_transfer or repaid_wei < min_repayment:
-        return transfers, 0, 0
-    return remaining_transfers, withheld_wei, repaid_wei
-
-
 def deduct_overdraft(
     transfers: list[Transfer],
     overdraft_wei: int,
     exchange_rate_native_to_cow: Fraction,
     config: AccountingConfig,
-) -> OverdraftDeduction:
+) -> tuple[list[Transfer], int]:
     """Withhold an overdraft from the transfers of one solver.
 
-    Native token transfers are reduced first, then COW transfers, each in the order
-    given, until the overdraft is covered or nothing is left to withhold. COW is
-    valued in the native token at `exchange_rate_native_to_cow`. Transfers below the
-    minimum transfer amount of their token are never paid out, so nothing is
-    withheld from them.
-
-    Nothing is withheld from the transfers of a token if that would be less than the
-    minimum transfer amount of that token, or repay less than the minimum native
-    token transfer.
+    The transfers are reduced in the order given until the overdraft is covered or
+    nothing is left to withhold. COW is valued in the native token at
+    `exchange_rate_native_to_cow`. Transfers below the minimum transfer amount of
+    their token are never paid out, so nothing is withheld from them. Nothing is
+    withheld at all if that would repay less than the minimum native token transfer.
 
     Parameters
     ----------
@@ -408,6 +332,12 @@ def deduct_overdraft(
     config : AccountingConfig
         Configuration with the minimum transfer amounts.
 
+    Returns
+    -------
+    tuple[list[Transfer], int]
+        The transfers that are still paid out, and the part of the overdraft that is
+        repaid, in wei of the native token.
+
     Raises
     ------
     ValueError
@@ -418,37 +348,49 @@ def deduct_overdraft(
     if exchange_rate_native_to_cow <= 0:
         raise ValueError(f"Invalid exchange rate {exchange_rate_native_to_cow}")
 
-    min_native_transfer = config.payment_config.min_native_token_transfer
-    native_transfers, withheld_native_wei, repaid_native_wei = withhold_from_transfers(
-        [transfer for transfer in transfers if transfer.token is None],
-        overdraft_wei,
-        Fraction(1),
-        min_native_transfer,
-        min_native_transfer,
-    )
-    cow_transfers, withheld_cow_wei, repaid_cow_wei = withhold_from_transfers(
-        [transfer for transfer in transfers if transfer.token is not None],
-        overdraft_wei - repaid_native_wei,
-        exchange_rate_native_to_cow,
-        config.payment_config.min_cow_transfer,
-        min_native_transfer,
-    )
-    return OverdraftDeduction(
-        native_transfers + cow_transfers,
-        repaid_wei=repaid_native_wei + repaid_cow_wei,
-        withheld_native_wei=withheld_native_wei,
-        withheld_cow_wei=withheld_cow_wei,
-    )
+    payment_config = config.payment_config
+    outstanding_wei = overdraft_wei
+    remaining_transfers: list[Transfer] = []
+    for transfer in transfers:
+        if transfer.token is None:
+            exchange_rate = Fraction(1)
+            min_transfer = payment_config.min_native_token_transfer
+        else:
+            exchange_rate = exchange_rate_native_to_cow
+            min_transfer = payment_config.min_cow_transfer
+        if transfer.amount_wei < min_transfer:
+            remaining_transfers.append(transfer)
+            continue
+        transfer_value_wei = floor(transfer.amount_wei / exchange_rate)
+        if outstanding_wei >= transfer_value_wei:
+            withheld = transfer.amount_wei
+            outstanding_wei -= transfer_value_wei
+        else:
+            # Rounded up
+            withheld = ceil(outstanding_wei * exchange_rate)
+            outstanding_wei = 0
+        if transfer.amount_wei > withheld:
+            remaining_transfers.append(
+                Transfer(
+                    token=transfer.token,
+                    recipient=transfer.recipient,
+                    amount_wei=transfer.amount_wei - withheld,
+                )
+            )
+
+    repaid_wei = overdraft_wei - outstanding_wei
+    if repaid_wei < payment_config.min_native_token_transfer:
+        return transfers, 0
+    return remaining_transfers, repaid_wei
 
 
 def settle_overdraft(
     payout_datum: RewardAndPenaltyDatum,
     outstanding_overdraft_wei: int,
     exchange_rate_native_to_cow: Fraction,
-    period: AccountingPeriod,
     config: AccountingConfig,
-) -> SolverSettlement:
-    """Transfers and overdraft change of one solver.
+) -> tuple[list[Transfer], int]:
+    """Transfers of one solver and the change of its overdraft in the contract.
 
     The overdraft of the solver is its outstanding overdraft (the balance in the
     overdrafts contract) plus the overdraft of this accounting period, if any. It is
@@ -458,9 +400,8 @@ def settle_overdraft(
     share of the HODL safe is the share of the COW rewards before the overdraft is
     withheld, so an outstanding overdraft does not reduce what goes to the HODL safe
     as long as the other transfers cover it. The balance in the overdrafts contract
-    then has to change by the overdraft of this period minus the amount repaid: an
-    increase is an Overdraft, a decrease an OverdraftRepayment. A repayment below the
-    minimum native token transfer is not made.
+    then has to change by the overdraft of this period minus the amount repaid, in
+    wei of the native token: an increase is a new overdraft, a decrease a repayment.
     """
     transfers = payout_datum.as_payouts()
     new_overdraft_wei = (
@@ -468,42 +409,21 @@ def settle_overdraft(
     )
     total_overdraft_wei = outstanding_overdraft_wei + new_overdraft_wei
     if total_overdraft_wei == 0:
-        return SolverSettlement(transfers)
+        return transfers, 0
 
-    deduction = deduct_overdraft(
+    transfers, repaid_wei = deduct_overdraft(
         sorted(
             transfers,
-            key=lambda transfer: transfer.recipient == payout_datum.hodl_safe_address,
+            key=lambda transfer: (
+                transfer.token is not None,
+                transfer.recipient == payout_datum.hodl_safe_address,
+            ),
         ),
         total_overdraft_wei,
         exchange_rate_native_to_cow,
         config,
     )
-    transfers = deduction.transfers
-    balance_change_wei = new_overdraft_wei - deduction.repaid_wei
-    if balance_change_wei > 0:
-        return SolverSettlement(
-            transfers,
-            overdraft=Overdraft(
-                period=period,
-                account=payout_datum.solver,
-                name=payout_datum.solver_name,
-                wei=balance_change_wei,
-            ),
-        )
-    if -balance_change_wei >= config.payment_config.min_native_token_transfer:
-        return SolverSettlement(
-            transfers,
-            repayment=OverdraftRepayment(
-                period=period,
-                account=payout_datum.solver,
-                name=payout_datum.solver_name,
-                wei=-balance_change_wei,
-                withheld_native_wei=deduction.withheld_native_wei,
-                withheld_cow_wei=deduction.withheld_cow_wei,
-            ),
-        )
-    return SolverSettlement(transfers)
+    return transfers, new_overdraft_wei - repaid_wei
 
 
 def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too-many-positional-arguments
@@ -575,19 +495,31 @@ def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too
     transfers: list[Transfer] = []
     for _, payment in solver_payouts.iterrows():
         payout_datum = RewardAndPenaltyDatum.from_series(payment)
-        settlement = settle_overdraft(
+        solver_transfers, overdraft_change_wei = settle_overdraft(
             payout_datum,
             outstanding_overdrafts.get(payout_datum.solver, 0),
             exchange_rate_native_to_cow,
-            period,
             config,
         )
-        if settlement.overdraft is not None:
-            print(f"Solver Overdraft! {settlement.overdraft}")
-            overdrafts.append(settlement.overdraft)
-        if settlement.repayment is not None:
-            overdraft_repayments.append(settlement.repayment)
-        transfers += settlement.transfers
+        if overdraft_change_wei > 0:
+            overdraft = Overdraft(
+                period=period,
+                account=payout_datum.solver,
+                name=payout_datum.solver_name,
+                wei=overdraft_change_wei,
+            )
+            print(f"Solver Overdraft! {overdraft}")
+            overdrafts.append(overdraft)
+        elif -overdraft_change_wei >= config.payment_config.min_native_token_transfer:
+            overdraft_repayments.append(
+                OverdraftRepayment(
+                    period=period,
+                    account=payout_datum.solver,
+                    name=payout_datum.solver_name,
+                    wei=-overdraft_change_wei,
+                )
+            )
+        transfers += solver_transfers
 
     total_protocol_fee = int(solver_payouts["protocol_fee_eth"].sum())
     total_partner_fee = int(partner_payouts["partner_fee_eth"].sum())
