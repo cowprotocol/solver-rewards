@@ -132,6 +132,25 @@ python -m src.fetch.transfer_file --start 2023-03-14 --post-tx True
 which would run for the accounting period March 14 - 21, 2023, using the Post CIP-20 reward scheme and post the payout
 transaction directly to the safe (i.e. without generating a CSV file).
 
+### Solana
+
+Solana payouts (currently slippage only) have their own script. It always writes a CSV transfer
+file; with `--post-tx` it also proposes the transfers to the
+[Squads payouts multisig](https://app.squads.so/squads/AwardVwXauUJK8KNdsPij6i5qBoiZjtDPpXfTNkUrGVx/transactions),
+in batches of at most 10 transfers per Squads transaction:
+
+```shell
+# build and check the proposals without sending anything
+python -m src.fetch.solana_transfer_file --start 2026-12-16 --post-tx --dry-run
+# propose the transfers and post the results to Slack
+python -m src.fetch.solana_transfer_file --start 2026-12-16 --post-tx
+```
+
+Proposing requires `SOLANA_PROPOSER_PK` (base58 secret key) or `SOLANA_PROPOSER_KEYPAIR`
+(path to a solana-keygen JSON keypair file) of a multisig member with `Initiate` permission. The
+proposer pays the rent of the transaction and proposal accounts (reclaimable in the Squads UI), and
+does not vote. See `.env.sample` for the other `SOLANA_*` variables.
+
 ## Validating the Payout Transaction
 
 Please visit this [Notion document](https://www.notion.so/cownation/Solver-Payouts-3dfee64eb3d449ed8157a652cc817a8c).

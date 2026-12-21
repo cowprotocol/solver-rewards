@@ -657,7 +657,8 @@ class SolanaAccountingConfig:
     the enum would shift the default mainnet nonce modifiers of all other networks.
 
     Currently, only slippage is paid out on Solana (no COW rewards, protocol/partner fees or
-    service fee). Payouts are written to a CSV file and executed manually.
+    service fee). Payouts are written to a CSV file and, with `--post-tx`, proposed to the
+    Squads multisig as batches of SOL transfers from its vault.
     """
 
     # pylint: disable=too-many-instance-attributes
@@ -673,6 +674,18 @@ class SolanaAccountingConfig:
     csv_output_dir: Path
     slack_channel: str | None
     slack_token: str | None
+    rpc_url: str
+    squads_multisig_address: str
+    squads_vault_index: int
+    squads_vault_address: str
+    proposer_private_key: str | None
+    proposer_keypair_path: Path | None
+    max_transfers_per_proposal: int
+
+    @property
+    def squads_transactions_url(self) -> str:
+        """Squads UI page listing the transactions of the multisig"""
+        return f"https://app.squads.so/squads/{self.squads_vault_address}/transactions"
 
     @staticmethod
     def from_env() -> SolanaAccountingConfig:
@@ -690,6 +703,29 @@ class SolanaAccountingConfig:
             csv_output_dir=project_root_dir / Path("out"),
             slack_channel=os.getenv("SLACK_CHANNEL", None),
             slack_token=os.getenv("SLACK_TOKEN", None),
+            rpc_url=os.getenv("SOLANA_NODE_URL", "https://api.mainnet-beta.solana.com"),
+            # Squads v4 multisig account (shown in the settings of the Squads UI), and the
+            # index and address of its vault holding the funds (the address in the UI's URLs)
+            squads_multisig_address=os.getenv(
+                "SOLANA_PAYOUTS_MULTISIG_ADDRESS",
+                "CrSbkzBtCgm5y2oqB7zCrcxKqtSLFsBSk8DiP1PHSXK2",
+            ),
+            squads_vault_index=int(os.getenv("SOLANA_PAYOUTS_VAULT_INDEX", "0")),
+            squads_vault_address=os.getenv(
+                "SOLANA_PAYOUTS_VAULT_ADDRESS",
+                "AwardVwXauUJK8KNdsPij6i5qBoiZjtDPpXfTNkUrGVx",
+            ),
+            # base58 secret key, as exported by Phantom/Backpack
+            proposer_private_key=os.getenv("SOLANA_PROPOSER_PK") or None,
+            # alternatively, a solana-keygen JSON keypair file
+            proposer_keypair_path=(
+                Path(os.environ["SOLANA_PROPOSER_KEYPAIR"]).expanduser()
+                if os.getenv("SOLANA_PROPOSER_KEYPAIR")
+                else None
+            ),
+            # keeps both the proposal and the later execution below the transaction
+            # size limit of 1232 bytes
+            max_transfers_per_proposal=10,
         )
 
 
