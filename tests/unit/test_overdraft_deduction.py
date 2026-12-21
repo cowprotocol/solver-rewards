@@ -19,7 +19,7 @@ from src.fetch.payouts import (
     prepare_payouts,
 )
 from src.models.accounting_period import AccountingPeriod
-from src.models.overdraft import OverdraftRepayment
+from src.models.overdraft import Overdraft, OverdraftRepayment
 from src.models.token import Token
 from src.models.transfer import Transfer
 from tests.constants import OVERDRAFTS_CONTRACT_ADDRESS
@@ -210,8 +210,8 @@ def test_outstanding_overdraft_partially_repaid(config):
     assert repayment.wei == ETH // 10
 
 
-def test_overdraft_is_withheld_before_the_hodl_split(config):
-    row = solver_row(
+def hodl_row(config) -> dict:
+    return solver_row(
         config,
         primary_reward_eth=ETH,
         primary_reward_cow=10_000 * COW,
@@ -220,16 +220,33 @@ def test_overdraft_is_withheld_before_the_hodl_split(config):
         hodl_safe_address=str(HODL_SAFE),
         hodl_share=Fraction(20, 100),
     )
-    # owes 0.5 native = 5000 COW; the remaining 6000 COW are split 80/20
-    result = payouts(config, [row], {SOLVER: ETH // 2})
+
+
+def test_overdraft_is_withheld_from_the_reward_target_first(config):
+    # owes 0.5 native = 5000 COW, all taken from the 8800 COW of the reward target;
+    # the HODL safe keeps 20% of the 11000 COW
+    result = payouts(config, [hodl_row(config)], {SOLVER: ETH // 2})
     assert amounts(result.transfers) == {
         (SOLVER, True): ETH // 2,
-        (REWARD_TARGET, False): 4_800 * COW,
-        (HODL_SAFE, False): 1_200 * COW,
+        (REWARD_TARGET, False): 3_800 * COW,
+        (HODL_SAFE, False): 2_200 * COW,
     }
     (repayment,) = result.overdraft_repayments
     assert repayment.wei == ETH // 2
     assert repayment.withheld_cow_wei == 5_000 * COW
+
+
+def test_overdraft_larger_than_reward_target_transfers_reduces_hodl(config):
+    # owes 0.95 native = 9500 COW: the 8800 COW of the reward target and 700 COW of
+    # the 2200 COW of the HODL safe
+    result = payouts(config, [hodl_row(config)], {SOLVER: 95 * ETH // 100})
+    assert amounts(result.transfers) == {
+        (SOLVER, True): ETH // 2,
+        (HODL_SAFE, False): 1_500 * COW,
+    }
+    (repayment,) = result.overdraft_repayments
+    assert repayment.wei == 95 * ETH // 100
+    assert repayment.withheld_cow_wei == 9_500 * COW
 
 
 def test_hodl_split_without_overdraft_is_unchanged(config):
@@ -346,3 +363,36 @@ def test_native_reserve_for_repayments(config, monkeypatch):
         transfer_file, "fetch_overdraft_payouts_safe", lambda _: OTHER_SOLVER
     )
     assert reserve(repayments, config) == 7 * ETH
+
+
+def test_manual_propose_writes_overdraft_calls(config, monkeypatch):
+    written = {}
+
+    class FakeFileIO:
+        def __init__(self, _path):
+            pass
+
+        def write_csv(self, data, name):
+            written[name] = data
+
+    monkeypatch.setattr(transfer_file, "FileIO", FakeFileIO)
+    transfer_file.manual_propose(
+        transfers_cow=[],
+        transfers_native=[],
+        overdrafts=[Overdraft(PERIOD, SOLVER, "a", wei=3 * ETH)],
+        overdraft_repayments=[
+            OverdraftRepayment(
+                PERIOD, OTHER_SOLVER, "b", wei=2 * ETH, withheld_cow_wei=0
+            )
+        ],
+        period=PERIOD,
+        config=config,
+    )
+    assert written[f"overdrafts-mainnet-{PERIOD}.csv"] == [
+        {"function": "addOverdraft", "solver": SOLVER.address, "amount_wei": 3 * ETH},
+        {
+            "function": "payOverdraft",
+            "solver": OTHER_SOLVER.address,
+            "amount_wei": 2 * ETH,
+        },
+    ]

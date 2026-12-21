@@ -33,11 +33,16 @@ are stored per solver address, in the native token, in the overdrafts contract o
 network. The payout script reads the outstanding overdraft of every solver from that
 contract (through `NODE_URL`), adds the overdraft of the current period, if any, and
 withholds the total from the COW transfers of the solver, valued at the exchange rate of
-the accounting period. The overdraft is withheld before a COW transfer is split between the
-reward target and the HODL safe of the solver, so what is left is split in the usual
-proportion. Native token transfers are not reduced. Nothing is withheld if that
+the accounting period. Native token transfers are not reduced. Nothing is withheld if that
 would be less than the minimum COW transfer, or repay less than the minimum native token
 transfer.
+
+For a solver with a HODL safe, the share of the HODL safe is the share of the COW rewards
+before the overdraft is withheld, and the overdraft is withheld from the transfers to the
+reward target first. The HODL safe still receives its full share, which can be all that is
+left of the COW rewards of a week: a solver does not lower it by leaving an overdraft
+outstanding. Only if the transfers to the reward target do not cover the overdraft, the rest
+is withheld from the transfers to the HODL safe.
 
 The overdrafts transaction then updates the contract with the net change per solver:
 
@@ -113,6 +118,9 @@ If the payout script can not be run on Tuesday, one will have to specify the sta
 accounting period.
 
 To generate the CSV Transfer file manually run the "quickstart" variant of the script.
+It also writes a CSV file with the calls to make on the overdrafts contract, see
+[Overdrafts](#overdrafts): the COW transfers in the transfer file already have the overdrafts
+withheld.
 A more fine-tuned variant of the script execution could look like this:
 
 ```shell

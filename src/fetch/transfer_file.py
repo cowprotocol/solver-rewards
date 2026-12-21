@@ -64,6 +64,8 @@ def dashboard_url(period: AccountingPeriod, config: AccountingConfig) -> str:
 def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-arguments
     transfers_cow: list[Transfer],
     transfers_native: list[Transfer],
+    overdrafts: list[Overdraft],
+    overdraft_repayments: list[OverdraftRepayment],
     period: AccountingPeriod,
     config: AccountingConfig,
     send_to_slack: bool = False,
@@ -72,7 +74,9 @@ def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-a
 ) -> None:
     """
     Entry point to manual creation of rewards payout transaction.
-    This function generates the CSV transfer file to be pasted into the COW Safe app
+    This function generates the CSV transfer file to be pasted into the COW Safe app,
+    and a CSV file with the calls to make on the overdrafts contract: `addOverdraft`
+    with the amount as argument, `payOverdraft` with the amount as value.
     """
 
     csv_transfers_cow = [asdict(CSVTransfer.from_transfer(t)) for t in transfers_cow]
@@ -89,7 +93,23 @@ def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-a
         f"transfers-{config.io_config.network.value}-{period}-NATIVE.csv",
     )
 
+    csv_overdrafts = [
+        {"function": "addOverdraft", "solver": o.account.address, "amount_wei": o.wei}
+        for o in overdrafts
+    ] + [
+        {"function": "payOverdraft", "solver": r.account.address, "amount_wei": r.wei}
+        for r in overdraft_repayments
+    ]
+    FileIO(config.io_config.csv_output_dir).write_csv(
+        csv_overdrafts,
+        f"overdrafts-{config.io_config.network.value}-{period}.csv",
+    )
+
     print(Transfer.summarize(transfers_cow + transfers_native))
+    print(
+        f"Overdrafts: {len(overdrafts)} new, {len(overdraft_repayments)} repaid from "
+        "COW withheld in the transfers above."
+    )
     print("Please cross check these results with the dashboard linked above.\n")
 
     if send_to_slack:
@@ -362,6 +382,8 @@ def main() -> None:
         manual_propose(
             transfers_cow=payout_transfers_cow,
             transfers_native=payout_transfers_native,
+            overdrafts=payout_overdrafts,
+            overdraft_repayments=payout_overdraft_repayments,
             period=dune.period,
             config=config,
             send_to_slack=args.send_to_slack,
@@ -372,6 +394,8 @@ def main() -> None:
         manual_propose(
             transfers_cow=payout_transfers_cow,
             transfers_native=payout_transfers_native,
+            overdrafts=payout_overdrafts,
+            overdraft_repayments=payout_overdraft_repayments,
             period=dune.period,
             config=config,
         )

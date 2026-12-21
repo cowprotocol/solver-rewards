@@ -153,35 +153,49 @@ def decode_transfers(
     return transfers
 
 
-def _decode_overdrafts_calls(raw: str, fn_name: str) -> list[tuple[MultiSendTx, dict]]:
-    """The calls of `fn_name` in a pasted overdrafts multisend, with their params."""
+def _decode_overdrafts_calls(
+    raw: str, fn_name: str, network: str
+) -> list[tuple[MultiSendTx, dict]]:
+    """The calls of `fn_name` in a pasted overdrafts multisend, with their params.
+
+    Raises ValueError if a call of the overdrafts contract interface goes to another
+    address than the overdrafts contract of `network`.
+    """
+    contract_address = OverdraftConfig.from_network(
+        Network(network)
+    ).contract_address.address
     calls = []
     for tx in MultiSend.from_transaction_data(extract_calldata(raw, "overdrafts")):
         try:
             function, params = _OVERDRAFTS.decode_function_input(tx.data)
         except ValueError:
             continue
+        if tx.to.lower() != contract_address.lower():
+            raise ValueError(
+                f"the overdrafts calldata calls {function.fn_name} on {tx.to}, which is "
+                f"not the overdrafts contract {contract_address}"
+            )
         if function.fn_name == fn_name:
             calls.append((tx, params))
     return calls
 
 
-def decode_overdrafts(raw: str) -> list[OverdraftEntry]:
+def decode_overdrafts(raw: str, network: str) -> list[OverdraftEntry]:
     """Decodes the `addOverdraft` calls of a pasted overdrafts multisend."""
     return [
         OverdraftEntry(account=params["solver"].lower(), wei=params["amount"])
-        for _, params in _decode_overdrafts_calls(raw, "addOverdraft")
+        for _, params in _decode_overdrafts_calls(raw, "addOverdraft", network)
     ]
 
 
-def decode_overdraft_repayments(raw: str) -> list[OverdraftEntry]:
+def decode_overdraft_repayments(raw: str, network: str) -> list[OverdraftEntry]:
     """Decodes the `payOverdraft` calls of a pasted overdrafts multisend.
 
     The amount of an entry is the value sent with the call.
     """
     return [
         OverdraftEntry(account=params["solver"].lower(), wei=tx.value)
-        for tx, params in _decode_overdrafts_calls(raw, "payOverdraft")
+        for tx, params in _decode_overdrafts_calls(raw, "payOverdraft", network)
     ]
 
 

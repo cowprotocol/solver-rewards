@@ -221,33 +221,15 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
             )
         return result
 
-    def split_cow_transfers(self, transfers: list[Transfer]) -> list[Transfer]:
-        """Split every COW transfer between the reward target and the HODL safe."""
-        result: list[Transfer] = []
-        for transfer in transfers:
-            if transfer.token is None:
-                result.append(transfer)
-            else:
-                result += self.cow_transfers(transfer.amount_wei)
-        return result
-
     def as_payouts(self) -> list[Transfer]:
-        """Transfers of the solver, with COW split between reward target and HODL safe."""
-        return self.split_cow_transfers(self.gross_payouts())
-
-    def gross_payouts(self) -> list[Transfer]:
         """
         Isolating the logic of how solvers are paid out according to their
             execution costs, rewards and slippage
-
-        COW transfers go to the reward target in full: they are not yet split between
-        the reward target and the HODL safe, see `split_cow_transfers`.
         """
-        token = Token(self.reward_token_address, 18)
         quote_reward_cow = int(self.reward_scaling() * self.quote_reward_cow)
         result = []
         if quote_reward_cow > 0:
-            result.append(Transfer(token, self.reward_target, quote_reward_cow))
+            result += self.cow_transfers(quote_reward_cow)
         if self.is_overdraft():
             return result
 
@@ -293,13 +275,7 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
             # pay the total payment in COW. The total payment corresponds to a payment of rewards,
             # reduced by the negative reimbursement.
             try:
-                result.append(
-                    Transfer(
-                        token,
-                        self.reward_target,
-                        reimbursement_cow + total_cow_reward,
-                    )
-                )
+                result += self.cow_transfers(reimbursement_cow + total_cow_reward)
             except AssertionError:
                 log.warning(
                     f"Invalid COW Transfer {self.solver} "
@@ -321,7 +297,7 @@ class RewardAndPenaltyDatum:  # pylint: disable=too-many-instance-attributes
                 f"Invalid ETH Transfer {self.solver} with amount={reimbursement_eth}"
             )
         try:
-            result.append(Transfer(token, self.reward_target, total_cow_reward))
+            result += self.cow_transfers(total_cow_reward)
         except AssertionError:
             log.warning(
                 f"Invalid COW Transfer {self.solver} with amount={total_cow_reward}"
@@ -363,8 +339,7 @@ def deduct_overdraft(
     withhold. COW is valued in the native token at `exchange_rate_native_to_cow`.
     Native token transfers are never reduced. COW transfers below the minimum
     transfer amount are never paid out, so nothing is withheld from them. The
-    transfers are the ones before the split between reward target and HODL safe:
-    what is left of a COW transfer is split afterwards.
+    transfers are reduced in the order given.
 
     Nothing is withheld at all if the repayment would be below the minimum transfer
     amounts: less than the minimum COW transfer withheld, or less than the minimum
@@ -439,24 +414,33 @@ def settle_overdraft(
     The overdraft of the solver is its outstanding overdraft (the balance in the
     overdrafts contract) plus the overdraft of this accounting period, if any. It is
     withheld from the COW transfers of the solver as far as they cover it, see
-    `deduct_overdraft`, before they are split between reward target and HODL safe.
-    The balance in the overdrafts contract then has to change by
+    `deduct_overdraft`: first from the transfers to the reward target, then from the
+    transfers to the HODL safe. The share of the HODL safe is the share of the COW
+    rewards before the overdraft is withheld, so an outstanding overdraft does not
+    reduce what goes to the HODL safe as long as the transfers to the reward target
+    cover it. The balance in the overdrafts contract then has to change by
     the overdraft of this period minus the amount repaid: an increase is an
     Overdraft, a decrease an OverdraftRepayment. A repayment below the minimum
     native token transfer is not made.
     """
-    transfers = payout_datum.gross_payouts()
+    transfers = payout_datum.as_payouts()
     new_overdraft_wei = (
         -int(payout_datum.total_outgoing_eth()) if payout_datum.is_overdraft() else 0
     )
     total_overdraft_wei = outstanding_overdraft_wei + new_overdraft_wei
     if total_overdraft_wei == 0:
-        return SolverSettlement(payout_datum.split_cow_transfers(transfers))
+        return SolverSettlement(transfers)
 
     deduction = deduct_overdraft(
-        transfers, total_overdraft_wei, exchange_rate_native_to_cow, config
+        sorted(
+            transfers,
+            key=lambda transfer: transfer.recipient == payout_datum.hodl_safe_address,
+        ),
+        total_overdraft_wei,
+        exchange_rate_native_to_cow,
+        config,
     )
-    transfers = payout_datum.split_cow_transfers(deduction.transfers)
+    transfers = deduction.transfers
     balance_change_wei = new_overdraft_wei - deduction.repaid_wei
     if balance_change_wei > 0:
         return SolverSettlement(

@@ -1322,11 +1322,11 @@ def _resolve_overdraft_entries(
         write_overdrafts_csv,
     )
 
-    entries = decode_overdrafts(calldata)
+    entries = decode_overdrafts(calldata, args.network)
     write_overdrafts_csv(
         entries, os.path.join(args.out_dir, f"decoded-overdrafts-{args.network}.csv")
     )
-    repayments = decode_overdraft_repayments(calldata)
+    repayments = decode_overdraft_repayments(calldata, args.network)
     write_overdrafts_csv(
         repayments,
         os.path.join(args.out_dir, f"decoded-overdraft-repayments-{args.network}.csv"),
@@ -1479,7 +1479,14 @@ def main(  # pylint: disable=too-many-branches,too-many-locals,too-many-statemen
             )
             return 2
         transfers = load_transfers(args.transfers_csv)
-        report = compare(dune_rewards, transfers, **kwargs)
+        report = compare(
+            dune_rewards,
+            transfers,
+            overdraft_entries=overdraft_entries,
+            repayment_entries=repayment_entries,
+            expected_repayments=expected_repayments,
+            **kwargs,
+        )
     else:
         if cow_transfers is None or native_transfers is None:
             print(
