@@ -63,7 +63,7 @@ class OverdraftRepayment:
     """
     Repayment of a solver's overdraft, withheld from the solver's COW transfers.
 
-    `wei` is the amount by which the balance in the overdrafts contract is reduced.
+    `wei` is the amount by which the overdraft in the overdrafts contract is reduced.
     `withheld_cow_wei` is the amount of COW withheld from the transfers of the solver.
     """
 
@@ -86,9 +86,8 @@ class OverdraftRepayment:
     def as_multisend_tx(self) -> MultiSendTx:
         """Converts OverdraftRepayment into encoded MultiSendTx bytes.
 
-        `payOverdraft` reduces the balance of the solver by the value sent and forwards
-        that value to the payouts safe set in the contract. It reverts if the value
-        is larger than the balance of the solver.
+        `payOverdraft` reduces the overdraft of the solver by the value sent. It reverts
+        if the value is larger than the overdraft of the solver.
         """
         return MultiSendTx(
             operation=MultiSendOperation.CALL,
