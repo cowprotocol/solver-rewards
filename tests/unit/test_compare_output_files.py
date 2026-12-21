@@ -861,7 +861,7 @@ class TestCompareSafeExportsWithOverdrafts(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# overdrafts withheld from COW transfers
+# overdrafts withheld from native and COW transfers
 # ---------------------------------------------------------------------------
 
 
@@ -908,13 +908,31 @@ class TestOverdraftDeductions(unittest.TestCase):
         self.assertEqual(adjusted, rewards)
         self.assertEqual(repayments, {})
 
-    def test_outstanding_overdraft_withheld_from_quote_then_solve(self):
+    def test_outstanding_overdraft_withheld_from_native_first(self):
         rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=5000, native=0.3)]
+        # owes 0.2 native, all taken from the native transfer
+        (adjusted,), repayments = self._apply(rewards, {"0xaa": 0.2})
+        self.assertAlmostEqual(adjusted.native_token_transfer, 0.1)
+        self.assertAlmostEqual(adjusted.quote_reward, 1000)
+        self.assertAlmostEqual(adjusted.cow_transfer, 5000)
+        self.assertAlmostEqual(repayments["0xaa"], 0.2)
+
+    def test_outstanding_overdraft_withheld_from_native_then_quote_then_solve(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=5000, native=0.3)]
+        # owes 0.5 native: the native transfer of 0.3 and 0.2 native = 2000 COW, all of
+        # the quote reward and 1000 of the solve reward
+        (adjusted,), repayments = self._apply(rewards, {"0xaa": 0.5})
+        self.assertAlmostEqual(adjusted.native_token_transfer, 0)
+        self.assertAlmostEqual(adjusted.quote_reward, 0)
+        self.assertAlmostEqual(adjusted.cow_transfer, 4000)
+        self.assertAlmostEqual(repayments["0xaa"], 0.5)
+
+    def test_outstanding_overdraft_withheld_from_quote_then_solve(self):
+        rewards = [_reward("prod-A", "0xaa", "0xta", quote=1000, cow=5000)]
         # owes 0.2 native = 2000 COW: all of the quote reward and 1000 of the solve reward
         (adjusted,), repayments = self._apply(rewards, {"0xaa": 0.2})
         self.assertAlmostEqual(adjusted.quote_reward, 0)
         self.assertAlmostEqual(adjusted.cow_transfer, 4000)
-        self.assertAlmostEqual(adjusted.native_token_transfer, 0.3)
         self.assertAlmostEqual(repayments["0xaa"], 0.2)
 
     def test_overdraft_larger_than_cow_is_partly_repaid(self):

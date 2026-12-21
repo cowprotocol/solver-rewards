@@ -88,34 +88,59 @@ def amounts(transfers) -> dict:
 
 
 def unchanged(transfers: list[Transfer]) -> OverdraftDeduction:
-    return OverdraftDeduction(transfers, repaid_wei=0, withheld_cow_wei=0)
+    return OverdraftDeduction(
+        transfers, repaid_wei=0, withheld_native_wei=0, withheld_cow_wei=0
+    )
 
 
 # ---------------------------------------------------------------- deduct_overdraft
 
 
-def test_deduct_from_cow_only(config, cow):
-    native = Transfer(None, SOLVER, 1 * ETH)
-    transfers = [Transfer(cow, REWARD_TARGET, 5_000 * COW), native]
-    # 0.2 native owed = 2000 COW; the native transfer is not touched
+def test_deduct_from_native_first(config, cow):
+    cow_transfer = Transfer(cow, REWARD_TARGET, 5_000 * COW)
+    transfers = [cow_transfer, Transfer(None, SOLVER, 1 * ETH)]
+    # 0.2 native owed, all taken from the native transfer; the COW transfer is not touched
     result = deduct_overdraft(transfers, 2 * ETH // 10, RATE, config)
-    assert (result.repaid_wei, result.withheld_cow_wei) == (2 * ETH // 10, 2_000 * COW)
-    assert native in result.transfers
+    assert result.repaid_wei == result.withheld_native_wei == 2 * ETH // 10
+    assert result.withheld_cow_wei == 0
+    assert cow_transfer in result.transfers
     assert amounts(result.transfers) == {
-        (SOLVER, True): 1 * ETH,
-        (REWARD_TARGET, False): 3_000 * COW,
+        (SOLVER, True): 8 * ETH // 10,
+        (REWARD_TARGET, False): 5_000 * COW,
     }
 
 
-def test_deduct_overdraft_larger_than_cow_transfers(config, cow):
+def test_deduct_from_cow_only(config, cow):
+    transfers = [Transfer(cow, REWARD_TARGET, 5_000 * COW)]
+    # 0.2 native owed = 2000 COW
+    result = deduct_overdraft(transfers, 2 * ETH // 10, RATE, config)
+    assert (result.repaid_wei, result.withheld_cow_wei) == (2 * ETH // 10, 2_000 * COW)
+    assert result.withheld_native_wei == 0
+    assert amounts(result.transfers) == {(REWARD_TARGET, False): 3_000 * COW}
+
+
+def test_deduct_from_cow_after_native(config, cow):
+    transfers = [
+        Transfer(cow, REWARD_TARGET, 5_000 * COW),
+        Transfer(None, SOLVER, 1 * ETH),
+    ]
+    # 1.2 native owed: the native transfer of 1 and 0.2 native = 2000 COW
+    result = deduct_overdraft(transfers, 12 * ETH // 10, RATE, config)
+    assert result.repaid_wei == 12 * ETH // 10
+    assert (result.withheld_native_wei, result.withheld_cow_wei) == (ETH, 2_000 * COW)
+    assert amounts(result.transfers) == {(REWARD_TARGET, False): 3_000 * COW}
+
+
+def test_deduct_overdraft_larger_than_transfers(config, cow):
     transfers = [
         Transfer(None, SOLVER, 1 * ETH),
         Transfer(cow, REWARD_TARGET, 1_000 * COW),
         Transfer(cow, REWARD_TARGET, 4_000 * COW),
     ]
     result = deduct_overdraft(transfers, 10 * ETH, RATE, config)
-    assert amounts(result.transfers) == {(SOLVER, True): 1 * ETH}
-    assert (result.repaid_wei, result.withheld_cow_wei) == (5 * ETH // 10, 5_000 * COW)
+    assert result.transfers == []
+    assert result.repaid_wei == 15 * ETH // 10
+    assert (result.withheld_native_wei, result.withheld_cow_wei) == (ETH, 5_000 * COW)
 
 
 def test_deduct_rounding_never_repays_more_than_withheld(config, cow):
@@ -134,11 +159,25 @@ def test_deduct_rounding_never_repays_more_than_withheld(config, cow):
 
 def test_deduct_skips_transfers_below_minimum(config, cow):
     min_cow = config.payment_config.min_cow_transfer
+    min_native = config.payment_config.min_native_token_transfer
     transfers = [
-        Transfer(None, SOLVER, 1 * ETH),
+        Transfer(None, SOLVER, min_native - 1),
         Transfer(cow, REWARD_TARGET, min_cow - 1),
     ]
     assert deduct_overdraft(transfers, 10 * ETH, RATE, config) == unchanged(transfers)
+
+
+def test_deduct_nothing_from_cow_below_minimum(config, cow):
+    min_cow = config.payment_config.min_cow_transfer
+    cow_transfer = Transfer(cow, REWARD_TARGET, 5_000 * COW)
+    transfers = [Transfer(None, SOLVER, 1 * ETH), cow_transfer]
+    # what is left after the native transfer is worth just under the minimum COW
+    # transfer: the native transfer is withheld, the COW transfer is not touched
+    overdraft = ETH + int((min_cow - 1) / RATE)
+    result = deduct_overdraft(transfers, overdraft, RATE, config)
+    assert result.transfers == [cow_transfer]
+    assert result.repaid_wei == result.withheld_native_wei == ETH
+    assert result.withheld_cow_wei == 0
 
 
 def test_deduct_nothing_below_minimum_repayment(config, cow):
@@ -186,28 +225,46 @@ def test_outstanding_overdraft_fully_repaid(config):
         quote_reward_cow=1_000 * COW,
         slippage_eth=ETH // 2,
     )
-    # owes 0.5 native = 5000 COW of the 11000 COW rewards; native transfer unchanged
-    result = payouts(config, [row], {SOLVER: ETH // 2})
+    # owes 0.3 native, taken from the native transfer of 0.5; COW rewards unchanged
+    result = payouts(config, [row], {SOLVER: 3 * ETH // 10})
     assert result.overdrafts == []
     assert amounts(result.transfers) == {
-        (SOLVER, True): ETH // 2,
-        (REWARD_TARGET, False): 6_000 * COW,
+        (SOLVER, True): 2 * ETH // 10,
+        (REWARD_TARGET, False): 11_000 * COW,
     }
     (repayment,) = result.overdraft_repayments
     assert repayment.account == SOLVER
-    assert repayment.wei == ETH // 2
+    assert repayment.wei == repayment.withheld_native_wei == 3 * ETH // 10
+    assert repayment.withheld_cow_wei == 0
+
+
+def test_outstanding_overdraft_repaid_from_native_and_cow(config):
+    row = solver_row(
+        config,
+        primary_reward_eth=ETH,
+        primary_reward_cow=10_000 * COW,
+        quote_reward_cow=1_000 * COW,
+        slippage_eth=ETH // 2,
+    )
+    # owes 1 native: the native transfer of 0.5 and 5000 COW of the 11000 COW rewards
+    result = payouts(config, [row], {SOLVER: ETH})
+    assert result.overdrafts == []
+    assert amounts(result.transfers) == {(REWARD_TARGET, False): 6_000 * COW}
+    (repayment,) = result.overdraft_repayments
+    assert repayment.wei == ETH
+    assert repayment.withheld_native_wei == ETH // 2
     assert repayment.withheld_cow_wei == 5_000 * COW
 
 
 def test_outstanding_overdraft_partially_repaid(config):
     row = solver_row(config, quote_reward_cow=1_000 * COW, slippage_eth=ETH)
-    result = payouts(config, [row], {SOLVER: ETH})
-    # the native transfer is paid in full even though an overdraft stays outstanding
-    assert amounts(result.transfers) == {(SOLVER, True): ETH}
+    result = payouts(config, [row], {SOLVER: 2 * ETH})
+    assert result.transfers == []
     assert result.overdrafts == []
     (repayment,) = result.overdraft_repayments
-    # 1000 COW are worth 0.1 native; 0.9 stay outstanding in the contract
-    assert repayment.wei == ETH // 10
+    # the native transfer of 1 and 1000 COW worth 0.1 native; 0.9 stay outstanding
+    # in the contract
+    assert repayment.wei == 11 * ETH // 10
 
 
 def hodl_row(config) -> dict:
@@ -223,29 +280,27 @@ def hodl_row(config) -> dict:
 
 
 def test_overdraft_is_withheld_from_the_reward_target_first(config):
-    # owes 0.5 native = 5000 COW, all taken from the 8800 COW of the reward target;
-    # the HODL safe keeps 20% of the 11000 COW
-    result = payouts(config, [hodl_row(config)], {SOLVER: ETH // 2})
+    # owes 1 native: the native transfer of 0.5 and 5000 COW, all taken from the 8800
+    # COW of the reward target; the HODL safe keeps 20% of the 11000 COW
+    result = payouts(config, [hodl_row(config)], {SOLVER: ETH})
     assert amounts(result.transfers) == {
-        (SOLVER, True): ETH // 2,
         (REWARD_TARGET, False): 3_800 * COW,
         (HODL_SAFE, False): 2_200 * COW,
     }
     (repayment,) = result.overdraft_repayments
-    assert repayment.wei == ETH // 2
+    assert repayment.wei == ETH
+    assert repayment.withheld_native_wei == ETH // 2
     assert repayment.withheld_cow_wei == 5_000 * COW
 
 
 def test_overdraft_larger_than_reward_target_transfers_reduces_hodl(config):
-    # owes 0.95 native = 9500 COW: the 8800 COW of the reward target and 700 COW of
-    # the 2200 COW of the HODL safe
-    result = payouts(config, [hodl_row(config)], {SOLVER: 95 * ETH // 100})
-    assert amounts(result.transfers) == {
-        (SOLVER, True): ETH // 2,
-        (HODL_SAFE, False): 1_500 * COW,
-    }
+    # owes 1.45 native: the native transfer of 0.5 and 9500 COW, the 8800 COW of the
+    # reward target and 700 COW of the 2200 COW of the HODL safe
+    result = payouts(config, [hodl_row(config)], {SOLVER: 145 * ETH // 100})
+    assert amounts(result.transfers) == {(HODL_SAFE, False): 1_500 * COW}
     (repayment,) = result.overdraft_repayments
-    assert repayment.wei == 95 * ETH // 100
+    assert repayment.wei == 145 * ETH // 100
+    assert repayment.withheld_native_wei == ETH // 2
     assert repayment.withheld_cow_wei == 9_500 * COW
 
 
@@ -332,7 +387,12 @@ def test_repayment_never_exceeds_outstanding_overdraft(config):
 def test_repayment_as_multisend_tx(monkeypatch):
     monkeypatch.setenv("NETWORK", "mainnet")
     repayment = OverdraftRepayment(
-        PERIOD, SOLVER, "prod-solver", wei=123, withheld_cow_wei=0
+        PERIOD,
+        SOLVER,
+        "prod-solver",
+        wei=123,
+        withheld_native_wei=0,
+        withheld_cow_wei=0,
     )
     tx = repayment.as_multisend_tx()
     assert tx.operation == MultiSendOperation.CALL
@@ -345,8 +405,17 @@ def test_repayment_as_multisend_tx(monkeypatch):
 
 def test_native_reserve_for_repayments(config, monkeypatch):
     repayments = [
-        OverdraftRepayment(PERIOD, SOLVER, "a", wei=5 * ETH, withheld_cow_wei=0),
-        OverdraftRepayment(PERIOD, OTHER_SOLVER, "b", wei=2 * ETH, withheld_cow_wei=0),
+        OverdraftRepayment(
+            PERIOD, SOLVER, "a", wei=5 * ETH, withheld_native_wei=0, withheld_cow_wei=0
+        ),
+        OverdraftRepayment(
+            PERIOD,
+            OTHER_SOLVER,
+            "b",
+            wei=2 * ETH,
+            withheld_native_wei=0,
+            withheld_cow_wei=0,
+        ),
     ]
     reserve = transfer_file.native_reserve_for_repayments
     assert reserve([], config) == 0
@@ -382,7 +451,12 @@ def test_manual_propose_writes_overdraft_calls(config, monkeypatch):
         overdrafts=[Overdraft(PERIOD, SOLVER, "a", wei=3 * ETH)],
         overdraft_repayments=[
             OverdraftRepayment(
-                PERIOD, OTHER_SOLVER, "b", wei=2 * ETH, withheld_cow_wei=0
+                PERIOD,
+                OTHER_SOLVER,
+                "b",
+                wei=2 * ETH,
+                withheld_native_wei=0,
+                withheld_cow_wei=0,
             )
         ],
         period=PERIOD,

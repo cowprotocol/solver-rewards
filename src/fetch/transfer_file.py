@@ -108,7 +108,7 @@ def manual_propose(  # pylint: disable=too-many-arguments, too-many-positional-a
     print(Transfer.summarize(transfers_cow + transfers_native))
     print(
         f"Overdrafts: {len(overdrafts)} new, {len(overdraft_repayments)} repaid from "
-        "COW withheld in the transfers above."
+        "amounts withheld in the transfers above."
     )
     print("Please cross check these results with the dashboard linked above.\n")
 
@@ -168,7 +168,7 @@ def auto_propose(  # pylint: disable=too-many-arguments, too-many-positional-arg
     the transaction to the COW TEAM SAFE from the proposer account.
     It also posts a separate transaction in the overdrafts contract
     that updates the relevant entries by adding this week's overdrafts and
-    by repaying the overdrafts withheld from the COW transfers of solvers.
+    by repaying the overdrafts withheld from the transfers of solvers.
     """
 
     # Check for required env vars early
@@ -223,7 +223,7 @@ def auto_propose(  # pylint: disable=too-many-arguments, too-many-positional-arg
         log_saver_obj.print(
             f"The overdrafts transaction repays {len(overdraft_repayments)} "
             f"overdraft(s), {sum(r.wei for r in overdraft_repayments) / 10**18} native "
-            "token units in total, withheld from the COW transfers of these solvers.",
+            "token units in total, withheld from the transfers of these solvers.",
             Category.OVERDRAFT,
         )
 

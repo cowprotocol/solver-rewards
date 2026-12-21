@@ -379,6 +379,34 @@ def cow_per_native_from_rewards(rewards: list[DuneReward]) -> Optional[float]:
     return median(ratios) if ratios else None
 
 
+def _withhold(
+    amounts: list[float], owed: float, rate: float, min_transfer: float
+) -> tuple[list[float], float]:
+    """Withholds `owed` (in native token units) from `amounts` of one token, in order.
+
+    `rate` is the number of tokens per native token. Amounts below `min_transfer` are
+    never sent, so nothing is withheld from them. Nothing is withheld at all if that
+    would be less than `min_transfer` or repay less than MIN_NATIVE_TRANSFER.
+
+    Returns the amounts that are left and the amount repaid in native token units.
+    """
+    remaining = owed
+    left = []
+    withheld = 0.0
+    for amount in amounts:
+        if amount < min_transfer or remaining <= 0:
+            left.append(amount)
+            continue
+        deduction = min(amount, remaining * rate)
+        remaining -= deduction / rate
+        withheld += deduction
+        left.append(amount - deduction)
+    repaid = owed - max(remaining, 0.0)
+    if withheld < min_transfer or repaid < MIN_NATIVE_TRANSFER:
+        return amounts, 0.0
+    return left, repaid
+
+
 def apply_overdraft_deductions(
     rewards: list[DuneReward],
     outstanding_overdrafts: dict[str, float],
@@ -388,13 +416,15 @@ def apply_overdraft_deductions(
 
     The overdraft of a solver is its outstanding overdraft (the balance in the
     overdrafts contract, keyed by lower-case solver address, in native token units)
-    plus the overdraft of this period. The payout script withholds it from the COW
-    transfers of the solver: the quote reward first, then the solve reward, valued at
-    `cow_per_native`. Transfers below MIN_COW_TRANSFER are never sent, so nothing is
-    withheld from them. Nothing is withheld either if that would be less than
-    MIN_COW_TRANSFER or repay less than MIN_NATIVE_TRANSFER.
+    plus the overdraft of this period. The payout script withholds it from the
+    transfers of the solver: the native token transfer first, then the COW transfers
+    (the quote reward, then the solve reward), valued at `cow_per_native`. Transfers
+    below MIN_NATIVE_TRANSFER or MIN_COW_TRANSFER are never sent, so nothing is
+    withheld from them. Nothing is withheld from the transfers of a token either if
+    that would be less than the minimum transfer of that token or repay less than
+    MIN_NATIVE_TRANSFER.
 
-    Returns the rewards with the reduced COW transfers and the part of this period's
+    Returns the rewards with the reduced transfers and the part of this period's
     overdraft that is still added to the contract, and the expected repayment
     (`payOverdraft`) per solver address in native token units.
     """
@@ -403,19 +433,17 @@ def apply_overdraft_deductions(
     for reward in rewards:
         new_overdraft = max(0.0, -reward.overdraft)
         owed = outstanding_overdrafts.get(reward.solver_address, 0.0) + new_overdraft
-        remaining = owed
-        left = []
-        withheld = 0.0
-        for amount in (reward.quote_reward, reward.cow_transfer):
-            if amount < MIN_COW_TRANSFER or remaining <= 0:
-                left.append(amount)
-                continue
-            deduction = min(amount, remaining * cow_per_native)
-            remaining -= deduction / cow_per_native
-            withheld += deduction
-            left.append(amount - deduction)
-        repaid = owed - max(remaining, 0.0)
-        if withheld < MIN_COW_TRANSFER or repaid < MIN_NATIVE_TRANSFER:
+        (native,), repaid_native = _withhold(
+            [reward.native_token_transfer], owed, 1.0, MIN_NATIVE_TRANSFER
+        )
+        (quote, cow), repaid_cow = _withhold(
+            [reward.quote_reward, reward.cow_transfer],
+            owed - repaid_native,
+            cow_per_native,
+            MIN_COW_TRANSFER,
+        )
+        repaid = repaid_native + repaid_cow
+        if repaid == 0:
             adjusted.append(reward)
             continue
         balance_change = new_overdraft - repaid
@@ -424,8 +452,9 @@ def apply_overdraft_deductions(
         adjusted.append(
             replace(
                 reward,
-                quote_reward=left[0],
-                cow_transfer=left[1],
+                native_token_transfer=native,
+                quote_reward=quote,
+                cow_transfer=cow,
                 overdraft=-max(balance_change, 0.0),
             )
         )
@@ -1211,8 +1240,8 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         help=(
             "Node of --network, to read the outstanding overdraft of every solver "
             "from the overdrafts contract (default: the NODE_URL environment "
-            "variable). The payout script withholds these overdrafts from the COW "
-            "transfers, so without a node the COW transfers of solvers with an "
+            "variable). The payout script withholds these overdrafts from the native "
+            "and COW transfers, so without a node the transfers of solvers with an "
             "overdraft are reported as differences. Run the verification before the "
             "overdrafts transaction is executed: it changes these balances."
         ),
@@ -1345,7 +1374,7 @@ def _expect_overdraft_deductions(
     if not args.node_url:
         print(
             "\u26a0\ufe0f  No node (--node-url / NODE_URL): outstanding overdrafts are "
-            "not read, so the COW transfers of solvers with an overdraft will be "
+            "not read, so the transfers of solvers with an overdraft will be "
             "reported as differences."
         )
         return dune_rewards, None
@@ -1363,7 +1392,7 @@ def _expect_overdraft_deductions(
         )
     except ValueError as err:
         print(
-            f"\u26a0\ufe0f  Outstanding overdrafts are not read ({err}), so the COW "
+            f"\u26a0\ufe0f  Outstanding overdrafts are not read ({err}), so the "
             "transfers of solvers with an overdraft will be reported as differences."
         )
         return dune_rewards, None
@@ -1377,20 +1406,23 @@ def _expect_overdraft_deductions(
         )
     adjusted, repayments = apply_overdraft_deductions(dune_rewards, outstanding, rate)
     print(
-        f"\u2139\ufe0f  Overdrafts withheld from COW transfers at {rate:.4f} COW/native:"
+        "\u2139\ufe0f  Overdrafts withheld from native and COW transfers, COW at "
+        f"{rate:.4f} COW/native:"
     )
     for before, after in zip(dune_rewards, adjusted):
-        withheld = (
+        withheld_native = before.native_token_transfer - after.native_token_transfer
+        withheld_cow = (
             before.quote_reward
             + before.cow_transfer
             - after.quote_reward
             - after.cow_transfer
         )
-        if withheld > 0:
+        if withheld_native > 0 or withheld_cow > 0:
             print(
                 f"   {before.name}: outstanding "
                 f"{outstanding.get(before.solver_address, 0.0):.6f}, this period "
-                f"{max(0.0, -before.overdraft):.6f}, withheld {withheld:.4f} COW, "
+                f"{max(0.0, -before.overdraft):.6f}, withheld "
+                f"{withheld_native:.6f} native and {withheld_cow:.4f} COW, "
                 f"repayment {repayments.get(before.solver_address, 0.0):.6f}"
             )
     return adjusted, repayments
