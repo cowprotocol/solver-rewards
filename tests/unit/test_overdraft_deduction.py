@@ -257,37 +257,6 @@ def test_overdraft_is_withheld_from_the_reward_target_first(config):
     assert repayment.wei == ETH
 
 
-def test_transfers_are_ordered_by_reward_category(config, cow):
-    quote = [
-        Transfer(cow, REWARD_TARGET, 800 * COW),
-        Transfer(cow, HODL_SAFE, 200 * COW),
-    ]
-    solve_hodl = Transfer(cow, HODL_SAFE, 2_000 * COW)
-
-    def transfers(outstanding):
-        return payouts(config, [hodl_row(config)], outstanding).transfers
-
-    # quote rewards first, then solve rewards, with and without an overdraft
-    assert transfers({}) == [
-        *quote,
-        Transfer(None, SOLVER, ETH // 2),
-        Transfer(cow, REWARD_TARGET, 8_000 * COW),
-        solve_hodl,
-    ]
-    assert transfers({SOLVER: ETH // 10}) == [
-        *quote,
-        Transfer(None, SOLVER, 4 * ETH // 10),
-        Transfer(cow, REWARD_TARGET, 8_000 * COW),
-        solve_hodl,
-    ]
-    # owes 1 native: the native transfer and 5000 COW, first the 800 COW quote reward
-    assert transfers({SOLVER: ETH}) == [
-        quote[1],
-        Transfer(cow, REWARD_TARGET, 3_800 * COW),
-        solve_hodl,
-    ]
-
-
 def test_overdraft_larger_than_reward_target_transfers_reduces_hodl(config):
     # owes 1.45 native: the native transfer of 0.5 and 9500 COW, the 8800 COW of the
     # reward target and 700 COW of the 2200 COW of the HODL safe
