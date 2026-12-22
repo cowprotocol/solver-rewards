@@ -148,9 +148,9 @@ Both are always written to CSV files (`transfers-solana-<period>-NATIVE.csv` and
 
 ```shell
 # build and check the proposals without sending anything
-python -m src.fetch.solana_transfer_file --start 2026-12-16 --post-tx --dry-run
+python -m src.fetch.solana_transfer_file --start 2026-12-15 --post-tx --dry-run
 # propose the transfers and post the results to Slack
-python -m src.fetch.solana_transfer_file --start 2026-12-16 --post-tx
+python -m src.fetch.solana_transfer_file --start 2026-12-15 --post-tx
 ```
 
 Proposing the SOL transfers requires `SOLANA_PROPOSER_PK` (base58 secret key) or

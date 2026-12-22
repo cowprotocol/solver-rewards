@@ -229,7 +229,7 @@ class TestSquads(unittest.TestCase):
                 1234,
                 0,
                 message,
-                "Solver rewards 2026-12-09-to-2026-12-16 (10/10)",
+                "Solver rewards 2026-12-15-to-2026-12-22 (10/10)",
             ),
             proposer.pubkey(),
             [proposer],
