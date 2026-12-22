@@ -9,7 +9,9 @@ Only slippage is paid out on Solana. Transfers are always written to a CSV file.
 --post-tx they are also proposed to the Squads payouts multisig (requires
 `SOLANA_PROPOSER_PK` or `SOLANA_PROPOSER_KEYPAIR`), in batches of at most
 `max_transfers_per_proposal` transfers; with --dry-run the proposals are only built and
-checked. Negative slippage is reported as overdraft (in the Slack thread when
+checked. When proposing, transfers which would fail on execution (below the rent exempt
+minimum to an empty account) are skipped and reported, and left out of the CSV file so that
+it matches the proposals. Negative slippage is reported as overdraft (in the Slack thread when
 --send-to-slack or --post-tx is set).
 """
 
@@ -88,27 +90,33 @@ def batch_transfers(
     return [transfers[i : i + batch_size] for i in range(0, len(transfers), batch_size)]
 
 
-def check_recipients_can_receive(
+def skip_unfundable_transfers(
     rpc: SolanaRpc, transfers: list[SolanaTransfer]
-) -> None:
-    """Fails if a transfer would fail because it can't fund a new account.
+) -> list[SolanaTransfer]:
+    """Removes and reports transfers which would fail because they can't fund a new account.
 
-    A transfer to a non-existing account has to be at least the rent exempt minimum,
-    otherwise the transfer (and with it the whole vault transaction) fails on execution.
+    A transfer to an account without balance has to be at least the rent exempt minimum,
+    otherwise it fails on execution, and with it all other transfers of the proposal. Such
+    transfers are skipped (like transfers below the minimum transfer) instead of blocking
+    the payouts of all other solvers.
     """
     rent_exempt_minimum = int(rpc.call("getMinimumBalanceForRentExemption", [0]))
-    failing = [
-        t
-        for t in transfers
-        if t.amount_lamports < rent_exempt_minimum
-        and rpc.get_balance(Pubkey.from_string(t.recipient)) == 0
-    ]
-    if failing:
-        raise ValueError(
-            f"Transfers below the rent exempt minimum of {rent_exempt_minimum} lamports "
-            "to accounts without balance would fail on execution: "
-            + ", ".join(str(t) for t in failing)
-        )
+    kept = []
+    for transfer in transfers:
+        if (
+            transfer.amount_lamports < rent_exempt_minimum
+            and rpc.get_balance(Pubkey.from_string(transfer.recipient)) == 0
+        ):
+            log_saver.print(
+                f"WARNING: skipping transfer of {transfer.amount} SOL to "
+                f"{transfer.recipient} ({transfer.solver_name}): below the rent exempt "
+                f"minimum of {rent_exempt_minimum} lamports and the recipient account "
+                "is empty, so the transfer would fail on execution.",
+                Category.GENERAL,
+            )
+        else:
+            kept.append(transfer)
+    return kept
 
 
 def propose_transfers(  # pylint: disable=too-many-locals
@@ -143,7 +151,6 @@ def propose_transfers(  # pylint: disable=too-many-locals
             f"but the transfers need {total / 10**9} SOL.",
             Category.GENERAL,
         )
-    check_recipients_can_receive(rpc, transfers)
 
     batches = batch_transfers(transfers, config.max_transfers_per_proposal)
     proposals = []
@@ -221,13 +228,17 @@ def main() -> None:
 
     print(f"The data aggregated can be visualized at\n{dashboard_url(period)}\n")
     payouts = construct_solana_payouts(period, config)
-    file_name = write_transfer_file(payouts.transfers, period, config)
+    transfers = payouts.transfers
+    if proposer is not None:
+        # before writing the CSV file, so that it matches the proposals
+        transfers = skip_unfundable_transfers(SolanaRpc(config.rpc_url), transfers)
+    file_name = write_transfer_file(transfers, period, config)
     print("Please cross check these results before executing the transfers.\n")
 
     proposals = None
-    if proposer is not None and payouts.transfers:
+    if proposer is not None and transfers:
         proposals = propose_transfers(
-            payouts.transfers, period, config, proposer, dry_run=args.dry_run
+            transfers, period, config, proposer, dry_run=args.dry_run
         )
         if args.dry_run:
             print(f"Dry run: {len(proposals)} proposal(s) built, nothing sent.")
@@ -238,7 +249,7 @@ def main() -> None:
             )
 
     if (args.send_to_slack or args.post_tx) and not args.dry_run:
-        post_results_to_slack(config, period, file_name, payouts.transfers, proposals)
+        post_results_to_slack(config, period, file_name, transfers, proposals)
 
 
 if __name__ == "__main__":

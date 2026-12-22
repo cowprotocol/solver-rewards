@@ -8,7 +8,7 @@ from solders.system_program import ID as SYSTEM_PROGRAM_ID
 from solders.transaction import Transaction
 
 from src.fetch.solana_payouts import SolanaTransfer
-from src.fetch.solana_transfer_file import batch_transfers
+from src.fetch.solana_transfer_file import batch_transfers, skip_unfundable_transfers
 from src.squads import (
     MAX_TRANSACTION_SIZE,
     PERMISSION_EXECUTE,
@@ -25,6 +25,23 @@ from src.squads import (
     transaction_pda,
     vault_pda,
 )
+
+
+class FakeRpc:
+    """Stands in for `SolanaRpc` in `skip_unfundable_transfers`"""
+
+    RENT_EXEMPT_MINIMUM = 890_880
+
+    def __init__(self, balances: dict[str, int]):
+        self.balances = balances
+
+    def call(self, method, params):
+        assert method == "getMinimumBalanceForRentExemption" and params == [0]
+        return self.RENT_EXEMPT_MINIMUM
+
+    def get_balance(self, address):
+        return self.balances.get(str(address), 0)
+
 
 MULTISIG = Pubkey.from_string("CrSbkzBtCgm5y2oqB7zCrcxKqtSLFsBSk8DiP1PHSXK2")
 VAULT = Pubkey.from_string("AwardVwXauUJK8KNdsPij6i5qBoiZjtDPpXfTNkUrGVx")
@@ -226,6 +243,18 @@ class TestSquads(unittest.TestCase):
         self.assertEqual([len(b) for b in batches], [10, 10, 3])
         self.assertEqual([t for b in batches for t in b], transfers)
         self.assertEqual(batch_transfers([], 10), [])
+
+    def test_skip_unfundable_transfers(self):
+        funded, empty = str(Pubkey.new_unique()), str(Pubkey.new_unique())
+        minimum = FakeRpc.RENT_EXEMPT_MINIMUM
+        transfers = [
+            SolanaTransfer(funded, 1, "small to funded"),  # kept
+            SolanaTransfer(empty, minimum - 1, "small to empty"),  # skipped
+            SolanaTransfer(empty, minimum, "minimum to empty"),  # kept
+            SolanaTransfer(empty, 10**9, "large to empty"),  # kept
+        ]
+        kept = skip_unfundable_transfers(FakeRpc({funded: 10**6}), transfers)
+        self.assertEqual(kept, [transfers[0], transfers[2], transfers[3]])
 
 
 if __name__ == "__main__":
