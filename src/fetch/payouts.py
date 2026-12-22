@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from fractions import Fraction
 from math import ceil, floor
@@ -311,11 +312,13 @@ def deduct_overdraft(
     overdraft_wei: int,
     exchange_rate_native_to_cow: Fraction,
     config: AccountingConfig,
+    priority: Callable[[Transfer], tuple[bool, ...]] = lambda _: (),
 ) -> tuple[list[Transfer], int]:
     """Withhold an overdraft from the transfers of one solver.
 
-    The transfers are reduced in the order given until the overdraft is covered or
-    nothing is left to withhold. COW is valued in the native token at
+    The transfers are reduced in the order of `priority` until the overdraft is covered
+    or nothing is left to withhold. The remaining transfers are returned in the order
+    given, which is the order they are proposed in. COW is valued in the native token at
     `exchange_rate_native_to_cow`. Transfers below the minimum transfer amount of
     their token are never paid out, so nothing is withheld from them. Nothing is
     withheld at all if that would repay less than the minimum native token transfer.
@@ -331,12 +334,15 @@ def deduct_overdraft(
         Number of COW tokens equivalent to one unit of the native token.
     config : AccountingConfig
         Configuration with the minimum transfer amounts.
+    priority : Callable[[Transfer], tuple[bool, ...]]
+        Sort key for the order in which transfers are reduced. Ties, and by default all
+        transfers, are reduced in the order given.
 
     Returns
     -------
     tuple[list[Transfer], int]
-        The transfers that are still paid out, and the part of the overdraft that is
-        repaid, in wei of the native token.
+        The transfers that are still paid out, in the order given, and the part
+        of the overdraft that is repaid, in wei of the native token.
 
     Raises
     ------
@@ -350,8 +356,10 @@ def deduct_overdraft(
 
     payment_config = config.payment_config
     outstanding_wei = overdraft_wei
-    remaining_transfers: list[Transfer] = []
-    for transfer in transfers:
+    remaining_transfers: dict[int, Transfer] = {}  # by position in `transfers`
+    for index, transfer in sorted(
+        enumerate(transfers), key=lambda item: priority(item[1])
+    ):
         if transfer.token is None:
             exchange_rate = Fraction(1)
             min_transfer = payment_config.min_native_token_transfer
@@ -359,7 +367,7 @@ def deduct_overdraft(
             exchange_rate = exchange_rate_native_to_cow
             min_transfer = payment_config.min_cow_transfer
         if transfer.amount_wei < min_transfer:
-            remaining_transfers.append(transfer)
+            remaining_transfers[index] = transfer
             continue
         transfer_value_wei = floor(transfer.amount_wei / exchange_rate)
         if outstanding_wei >= transfer_value_wei:
@@ -370,18 +378,16 @@ def deduct_overdraft(
             withheld = ceil(outstanding_wei * exchange_rate)
             outstanding_wei = 0
         if transfer.amount_wei > withheld:
-            remaining_transfers.append(
-                Transfer(
-                    token=transfer.token,
-                    recipient=transfer.recipient,
-                    amount_wei=transfer.amount_wei - withheld,
-                )
+            remaining_transfers[index] = Transfer(
+                token=transfer.token,
+                recipient=transfer.recipient,
+                amount_wei=transfer.amount_wei - withheld,
             )
 
     repaid_wei = overdraft_wei - outstanding_wei
     if repaid_wei < payment_config.min_native_token_transfer:
         return transfers, 0
-    return remaining_transfers, repaid_wei
+    return [remaining_transfers[i] for i in sorted(remaining_transfers)], repaid_wei
 
 
 def settle_overdraft(
@@ -399,9 +405,11 @@ def settle_overdraft(
     transfers to the reward target, then from the COW transfers to the HODL safe. The
     share of the HODL safe is the share of the COW rewards before the overdraft is
     withheld, so an outstanding overdraft does not reduce what goes to the HODL safe
-    as long as the other transfers cover it. The balance in the overdrafts contract
-    then has to change by the overdraft of this period minus the amount repaid, in
-    wei of the native token: an increase is a new overdraft, a decrease a repayment.
+    as long as the other transfers cover it. The remaining transfers keep the order of
+    `as_payouts`: the quote reward transfers, then the solve reward transfers.
+    The balance in the overdrafts contract then has to change by the overdraft of this
+    period minus the amount repaid, in wei of the native token: an increase is a new
+    overdraft, a decrease a repayment.
     """
     transfers = payout_datum.as_payouts()
     new_overdraft_wei = (
@@ -412,16 +420,14 @@ def settle_overdraft(
         return transfers, 0
 
     transfers, repaid_wei = deduct_overdraft(
-        sorted(
-            transfers,
-            key=lambda transfer: (
-                transfer.token is not None,
-                transfer.recipient == payout_datum.hodl_safe_address,
-            ),
-        ),
+        transfers,
         total_overdraft_wei,
         exchange_rate_native_to_cow,
         config,
+        priority=lambda transfer: (
+            transfer.token is not None,
+            transfer.recipient == payout_datum.hodl_safe_address,
+        ),
     )
     return transfers, new_overdraft_wei - repaid_wei
 
