@@ -652,13 +652,15 @@ class AccountingConfig:
 class SolanaAccountingConfig:
     """Configuration for Solana solver accounting.
 
-    Solana is deliberately not part of `Network`: it does not use any of the EVM machinery
-    (Safe multisends, overdraft contract, mainnet COW transfers), for now and adding it to
-    the enum would shift the default mainnet nonce modifiers of all other networks.
+    Solana is deliberately not part of `Network`: its native token transfers do not use the
+    EVM machinery (Safe multisends, overdrafts contract), and adding it to the enum would
+    shift the default mainnet nonce modifiers of all other networks.
 
-    Currently, only slippage is paid out on Solana (no COW rewards, protocol/partner fees or
-    service fee). Payouts are written to a CSV file and, with `--post-tx`, proposed to the
-    Squads multisig as batches of SOL transfers from its vault.
+    Payouts follow the EVM logic: rewards are paid in COW on mainnet (proposed to the mainnet
+    payouts Safe, like the COW transfers of the EVM networks), slippage and protocol/partner
+    fees in SOL on Solana (proposed to the Squads multisig). Overdrafts are computed as in
+    the dbt models of Solana (quote rewards count against them) and, as there is no overdrafts
+    contract on Solana, only reported.
     """
 
     # pylint: disable=too-many-instance-attributes
@@ -681,6 +683,16 @@ class SolanaAccountingConfig:
     proposer_private_key: str | None
     proposer_keypair_path: Path | None
     max_transfers_per_proposal: int
+    partner_fees_table: str
+    dbt_solver_transfers_table: str
+    protocol_fee_recipient: str
+    cow_token_address: Address
+    min_cow_transfer: int
+    service_fee_factor: Fraction
+    hodl_share: Fraction
+    hodl_safes_db_name: str
+    hodl_safes_table: str
+    cow_nonce_modifier: int
 
     @property
     def squads_transactions_url(self) -> str:
@@ -726,6 +738,32 @@ class SolanaAccountingConfig:
             # keeps both the proposal and the later execution below the transaction
             # size limit of 1232 bytes
             max_transfers_per_proposal=10,
+            partner_fees_table="fct_solana_partner_and_protocol_fees",
+            # transfers as computed by dbt, to cross check the payouts computed here
+            dbt_solver_transfers_table="fct_solana_accounting_period_solver_transfer",
+            # receives the protocol fees (net of partner fees) and the partner fee cut
+            protocol_fee_recipient=os.getenv(
+                "SOLANA_PROTOCOL_FEE_RECIPIENT",
+                "587C1h79Cht1q689DrUtWajBFPFLNh81azqYZCuB2GxD",
+            ),
+            # COW rewards are paid on mainnet, with the same parameters as on EVM networks
+            cow_token_address=RewardConfig.from_network(
+                Network.MAINNET
+            ).reward_token_address,
+            min_cow_transfer=10**18,  # 1 COW, as on EVM networks
+            service_fee_factor=RewardConfig.from_network(
+                Network.MAINNET
+            ).service_fee_factor,
+            hodl_share=HodlConfig.from_network().hodl_share,
+            hodl_safes_db_name=OrderbookConfig.from_network(
+                Network.MAINNET
+            ).network_db_name,
+            hodl_safes_table=HodlConfig.from_network().hodl_safes_table,
+            # nonce of the COW transfers in the mainnet payouts Safe: current nonce plus
+            # this modifier, after the transactions of the EVM networks (the mainnet run
+            # uses modifiers 9 to 12). Not NONCE_MODIFIER: a value set for an EVM network
+            # would put the Solana transaction in the slot of that network.
+            cow_nonce_modifier=int(os.getenv("SOLANA_NONCE_MODIFIER", "13")),
         )
 
 

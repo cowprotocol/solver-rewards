@@ -8,7 +8,7 @@ from solders.system_program import ID as SYSTEM_PROGRAM_ID
 from solders.transaction import Transaction
 
 from src.fetch.solana_payouts import SolanaTransfer
-from src.fetch.solana_transfer_file import batch_transfers, skip_unfundable_transfers
+from src.fetch.solana_transfer_file import batch_transfers, skip_unpayable_transfers
 from src.squads import (
     MAX_TRANSACTION_SIZE,
     PERMISSION_EXECUTE,
@@ -28,19 +28,20 @@ from src.squads import (
 
 
 class FakeRpc:
-    """Stands in for `SolanaRpc` in `skip_unfundable_transfers`"""
+    """Stands in for `SolanaRpc` in `skip_unpayable_transfers`"""
 
     RENT_EXEMPT_MINIMUM = 890_880
 
-    def __init__(self, balances: dict[str, int]):
-        self.balances = balances
+    def __init__(self, accounts: dict[str, str]):
+        self.accounts = accounts  # existing accounts and their owner
 
     def call(self, method, params):
-        assert method == "getMinimumBalanceForRentExemption" and params == [0]
-        return self.RENT_EXEMPT_MINIMUM
-
-    def get_balance(self, address):
-        return self.balances.get(str(address), 0)
+        if method == "getMinimumBalanceForRentExemption":
+            assert params == [0]
+            return self.RENT_EXEMPT_MINIMUM
+        assert method == "getAccountInfo"
+        owner = self.accounts.get(params[0])
+        return {"value": None if owner is None else {"owner": owner, "lamports": 1}}
 
 
 MULTISIG = Pubkey.from_string("CrSbkzBtCgm5y2oqB7zCrcxKqtSLFsBSk8DiP1PHSXK2")
@@ -244,16 +245,20 @@ class TestSquads(unittest.TestCase):
         self.assertEqual([t for b in batches for t in b], transfers)
         self.assertEqual(batch_transfers([], 10), [])
 
-    def test_skip_unfundable_transfers(self):
-        funded, empty = str(Pubkey.new_unique()), str(Pubkey.new_unique())
+    def test_skip_unpayable_transfers(self):
+        wallet, empty, program_owned = (str(Pubkey.new_unique()) for _ in range(3))
         minimum = FakeRpc.RENT_EXEMPT_MINIMUM
         transfers = [
-            SolanaTransfer(funded, 1, "small to funded"),  # kept
+            SolanaTransfer(wallet, 1, "small to wallet"),  # kept
             SolanaTransfer(empty, minimum - 1, "small to empty"),  # skipped
             SolanaTransfer(empty, minimum, "minimum to empty"),  # kept
             SolanaTransfer(empty, 10**9, "large to empty"),  # kept
+            SolanaTransfer(program_owned, 10**9, "to multisig account"),  # skipped
         ]
-        kept = skip_unfundable_transfers(FakeRpc({funded: 10**6}), transfers)
+        rpc = FakeRpc(
+            {wallet: str(SYSTEM_PROGRAM_ID), program_owned: str(SQUADS_PROGRAM_ID)}
+        )
+        kept = skip_unpayable_transfers(rpc, transfers)
         self.assertEqual(kept, [transfers[0], transfers[2], transfers[3]])
 
 

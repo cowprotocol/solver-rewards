@@ -150,36 +150,49 @@ class MultiInstanceDBFetcher:
             Columns `solver_name`, `solver_name_lowercase`, `hodl_safe_address` and
             `reward_target`, with addresses as lowercase "0x"-prefixed hex strings.
         """
-        db_url = config.orderbook_config.analytics_db_url
-        network = config.orderbook_config.network_db_name
-        schema = config.orderbook_config.schema
-        query = f"SELECT * FROM {schema}.{config.hodl_config.hodl_safes_table}"
-        result_list = []
-        for environment in ["prod", "staging"]:
-            pg_engine = create_engine(
-                f"postgresql+psycopg2://{db_url}/{environment}_{network}",
-                pool_pre_ping=True,
-                connect_args={
-                    "keepalives": 1,
-                    "keepalives_idle": 30,
-                    "keepalives_interval": 10,
-                    "keepalives_count": 5,
-                },
-            )
-            with pg_engine.connect() as conn:
-                result_list.append(read_sql_query(query, conn))
-            pg_engine.dispose()
+        return fetch_hodl_safes(
+            db_url=config.orderbook_config.analytics_db_url,
+            network_db_name=config.orderbook_config.network_db_name,
+            schema=config.orderbook_config.schema,
+            table_name=config.hodl_config.hodl_safes_table,
+        )
 
-        results = pd.concat(result_list).reset_index(drop=True)
-        for column in ["hodl_safe_address", "reward_target"]:
-            results[column] = results[column].apply(bytearray2hex)
 
-        results = results.drop_duplicates(
-            subset=["solver_name_lowercase", "hodl_safe_address", "reward_target"]
-        ).reset_index(drop=True)
-        validate_hodl_safes(results)
+def fetch_hodl_safes(
+    *, db_url: str, network_db_name: str, schema: str, table_name: str
+) -> DataFrame:
+    """HODL safes of solvers from the prod and staging databases of a network.
 
-        return results
+    Used by `MultiInstanceDBFetcher.get_hodl_safes` and for Solana solvers, whose COW
+    rewards (and HODL safes) are on mainnet. See `get_hodl_safes` for the columns.
+    """
+    query = f"SELECT * FROM {schema}.{table_name}"
+    result_list = []
+    for environment in ["prod", "staging"]:
+        pg_engine = create_engine(
+            f"postgresql+psycopg2://{db_url}/{environment}_{network_db_name}",
+            pool_pre_ping=True,
+            connect_args={
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 5,
+            },
+        )
+        with pg_engine.connect() as conn:
+            result_list.append(read_sql_query(query, conn))
+        pg_engine.dispose()
+
+    results = pd.concat(result_list).reset_index(drop=True)
+    for column in ["hodl_safe_address", "reward_target"]:
+        results[column] = results[column].apply(bytearray2hex)
+
+    results = results.drop_duplicates(
+        subset=["solver_name_lowercase", "hodl_safe_address", "reward_target"]
+    ).reset_index(drop=True)
+    validate_hodl_safes(results)
+
+    return results
 
 
 def validate_hodl_safes(hodl_safes: DataFrame) -> None:
