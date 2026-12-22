@@ -26,36 +26,6 @@ is performed on the time interval
 StartTime <= block_time < EndTime
 ```
 
-## Overdrafts
-
-A solver whose payments for an accounting period are negative has an overdraft. Overdrafts
-are stored per solver address, in the native token, in the overdrafts contract of each
-network. The payout script reads the outstanding overdraft of every solver from that
-contract (through `NODE_URL`), adds the overdraft of the current period, if any, and
-withholds the total from the transfers of the solver: first from its native token
-transfers, then from its COW transfers, valued at the exchange rate of the accounting
-period. Nothing is withheld if that would repay less than the minimum native token
-transfer.
-
-For a solver with a HODL safe, the share of the HODL safe is the share of the COW rewards
-before the overdraft is withheld, and the overdraft is withheld from the COW transfers to
-the reward target before those to the HODL safe. The HODL safe still receives its full
-share, which can be all that is left of the COW rewards of a week: a solver does not lower
-it by leaving an overdraft outstanding. Only if the native token transfers and the COW
-transfers to the reward target do not cover the overdraft, the rest is withheld from the
-transfers to the HODL safe.
-
-The overdrafts transaction then updates the contract with the net change per solver:
-
-- a repayment (`payOverdraft`) if more was withheld than the overdraft of this period. The
-  repayment is paid in the native token from the payment safe, and the contract forwards
-  it to its payouts safe: if that is the payment safe, no funds leave it. The native
-  transfers transaction, which is executed first, unwraps enough of the native token for
-  it. A repayment larger than the overdraft at execution time (the solver repaid in the
-  meantime) reverts the overdrafts transaction, which then has to be proposed again.
-- a new overdraft (`addOverdraft`) for the part of this period's overdraft that the
-  transfers of the solver do not cover.
-
 # Testing & Contributing
 
 ## Testing
@@ -119,9 +89,6 @@ If the payout script can not be run on Tuesday, one will have to specify the sta
 accounting period.
 
 To generate the CSV Transfer file manually run the "quickstart" variant of the script.
-It also writes a CSV file with the calls to make on the overdrafts contract, see
-[Overdrafts](#overdrafts): the transfers in the transfer files already have the overdrafts
-withheld.
 A more fine-tuned variant of the script execution could look like this:
 
 ```shell
@@ -190,14 +157,6 @@ Run `python3 -m src.verification.compare_output_files --help` for the full set o
 - Every solver with a positive `cow_transfer` has a matching COW transfer to its `reward_target`.
 - Every solver with a negative `overdraft` has a matching `addOverdraft` call (only checked
   when overdraft calldata is provided).
-- Overdrafts are withheld from native and COW transfers as described under
-  [Overdrafts](#overdrafts): the script reads the outstanding overdrafts from the overdrafts
-  contract (through `--node-url`, by default `NODE_URL`, which must be a node of
-  `--network`), reduces the expected native and COW transfers accordingly, and checks every
-  `payOverdraft` call in the overdrafts calldata against the expected repayment. Run it
-  before the overdrafts transaction is executed, because that transaction changes the
-  balances. Without a node, the transfers of solvers with an overdraft are reported as
-  differences.
 - The net protocol fee transfer to the DAO safe matches `protocol_fee_in_native_token`
   from the weekly cost-coverage table of the same Dune dashboard (that column is already
   net of partner fees, i.e. the "Protocol Fees (excluding partner fees)" line of the

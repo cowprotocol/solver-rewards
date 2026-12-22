@@ -8,22 +8,18 @@ import unittest
 
 from eth_abi import encode
 from safe_eth.safe.multi_send import MultiSendOperation, MultiSendTx
-from web3 import Web3
 
 from src.abis.load import erc20, overdraftsmanager
 from src.verification.decode_calldata import (
-    decode_overdraft_repayments,
     decode_overdrafts,
     decode_transfers,
     extract_calldata,
     write_overdrafts_csv,
     write_transfers_csv,
 )
-from tests.constants import OVERDRAFTS_CONTRACT_ADDRESS
 
 _ERC20 = erc20()
 _OVERDRAFTS = overdraftsmanager()
-_OVERDRAFTS_ADDRESS = Web3.to_checksum_address(OVERDRAFTS_CONTRACT_ADDRESS)
 _COW = "0xdef1ca1fb7fbcdc777520aa7f396b4e015f497ab"
 
 
@@ -72,7 +68,7 @@ def _overdraft_tx(account: str, amount_wei: int) -> MultiSendTx:
     )
     return MultiSendTx(
         operation=MultiSendOperation.CALL,
-        to=_OVERDRAFTS_ADDRESS,
+        to="0x0000000000000000000000000000000000000abc",
         value=0,
         data=data,
     )
@@ -195,42 +191,11 @@ class TestDecodeOverdrafts(unittest.TestCase):
                 _overdraft_tx(_RECEIVER_2, 3 * 10**17),
             ]
         )
-        entries = decode_overdrafts(calldata, "mainnet")
+        entries = decode_overdrafts(calldata)
         self.assertEqual(len(entries), 2)
         self.assertEqual(entries[0].account, _RECEIVER_1.lower())
         self.assertAlmostEqual(entries[0].amount, 0.1)
         self.assertAlmostEqual(entries[1].amount, 0.3)
-
-    def test_overdrafts_and_repayments_are_told_apart(self):
-        repayment = MultiSendTx(
-            operation=MultiSendOperation.CALL,
-            to=_overdraft_tx(_RECEIVER_1, 1).to,
-            value=2 * 10**17,
-            data=_OVERDRAFTS.encode_abi(
-                abi_element_identifier="payOverdraft", args=[_RECEIVER_2]
-            ),
-        )
-        calldata = _build_multisend([_overdraft_tx(_RECEIVER_1, 10**17), repayment])
-        (entry,) = decode_overdrafts(calldata, "mainnet")
-        self.assertEqual(entry.account, _RECEIVER_1.lower())
-        self.assertAlmostEqual(entry.amount, 0.1)
-        (repaid,) = decode_overdraft_repayments(calldata, "mainnet")
-        self.assertEqual(repaid.account, _RECEIVER_2.lower())
-        self.assertAlmostEqual(repaid.amount, 0.2)
-
-    def test_call_to_another_contract_is_rejected(self):
-        repayment = MultiSendTx(
-            operation=MultiSendOperation.CALL,
-            to="0x0000000000000000000000000000000000000abc",
-            value=2 * 10**17,
-            data=_OVERDRAFTS.encode_abi(
-                abi_element_identifier="payOverdraft", args=[_RECEIVER_2]
-            ),
-        )
-        calldata = _build_multisend([_overdraft_tx(_RECEIVER_1, 10**17), repayment])
-        for decode in (decode_overdrafts, decode_overdraft_repayments):
-            with self.assertRaisesRegex(ValueError, "not the overdrafts contract"):
-                decode(calldata, "mainnet")
 
 
 class TestWriteCsvHelpers(unittest.TestCase):
@@ -252,7 +217,7 @@ class TestWriteCsvHelpers(unittest.TestCase):
 
     def test_write_overdrafts_csv(self):
         calldata = _build_multisend([_overdraft_tx(_RECEIVER_1, 10**17)])
-        entries = decode_overdrafts(calldata, "mainnet")
+        entries = decode_overdrafts(calldata)
         path = tempfile.mktemp(suffix=".csv")
         try:
             write_overdrafts_csv(entries, path)
