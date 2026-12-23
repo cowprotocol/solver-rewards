@@ -188,14 +188,15 @@ Run `python3 -m src.verification.compare_output_files --help` for the full set o
 
 - Every solver with a positive `quote_reward` has a matching COW transfer to its `reward_target`.
 - Every solver with a positive `native_token_transfer` has a matching native transfer.
-- Every solver with a positive `cow_transfer` has a matching COW transfer to its `reward_target`.
+- Every solver with a positive `solve_reward` has a matching COW transfer to its `reward_target`.
 - Every solver with a negative `overdraft` has a matching `addOverdraft` call (only checked
   when overdraft calldata is provided).
 - Overdrafts are withheld from native and COW transfers as described under
   [Overdrafts](#overdrafts): the script reads the outstanding overdrafts from the overdrafts
   contract (through `--node-url`, by default `NODE_URL`, which must be a node of
   `--network`), reduces the expected native and COW transfers accordingly, and checks every
-  `payOverdraft` call in the overdrafts calldata against the expected repayment. Run it
+  `overrideBalance` call in the overdrafts calldata against the expected repayment (the
+  outstanding overdraft minus the overdraft that the call sets). Run it
   before the overdrafts transaction is executed, because that transaction changes the
   balances. Without a node, the transfers of solvers with an overdraft are reported as
   differences.

@@ -119,6 +119,7 @@ def fetch_solver_rewards(
             "quote_cap_native_token",
             reward_config.quote_reward_cap_native / 10**18,
         ),
+        QueryParameter.text_type("withhold_overdrafts", "false"),
     ]
     rows = _fetch_rows(
         dune, QueryBase(SOLVER_REWARDS_QUERY_ID, "Period Solver Rewards", params)

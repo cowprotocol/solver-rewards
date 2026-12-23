@@ -38,7 +38,7 @@ _HEX = re.compile(r"(0[xX])?[0-9a-fA-F]+")
 
 @dataclass(frozen=True)
 class OverdraftEntry:
-    """A decoded `addOverdraft(solver, amount)` or `payOverdraft(solver)` call."""
+    """A decoded `addOverdraft(solver, amount)` or `overrideBalance(solver, amount)` call."""
 
     account: str
     wei: int
@@ -188,14 +188,35 @@ def decode_overdrafts(raw: str, network: str) -> list[OverdraftEntry]:
     ]
 
 
-def decode_overdraft_repayments(raw: str, network: str) -> list[OverdraftEntry]:
-    """Decodes the `payOverdraft` calls of a pasted overdrafts multisend.
+def decode_overdraft_repayments(
+    raw: str, network: str, node_url: str | None, chain_id: int
+) -> list[OverdraftEntry]:
+    """Decodes the `overrideBalance` calls of a pasted overdrafts multisend.
 
-    The amount of an entry is the value sent with the call.
+    The amount of an entry is the repayment: the outstanding overdraft of the solver,
+    read from the overdrafts contract through `node_url`, minus the overdraft that the
+    call sets.
+
+    Raises ValueError if there are such calls and no node is given.
     """
+    calls = _decode_overdrafts_calls(raw, "overrideBalance", network)
+    if not calls:
+        return []
+    if not node_url:
+        raise ValueError(
+            "the overdrafts calldata sets overdrafts (overrideBalance): pass a node "
+            "as --node-url (or NODE_URL) to check them"
+        )
+    outstanding = fetch_outstanding_overdrafts(
+        node_url, network, chain_id, [params["solver"] for _, params in calls]
+    )
     return [
-        OverdraftEntry(account=params["solver"].lower(), wei=tx.value)
-        for tx, params in _decode_overdrafts_calls(raw, "payOverdraft", network)
+        OverdraftEntry(
+            account=params["solver"].lower(),
+            wei=round(outstanding.get(params["solver"].lower(), 0.0) * 10**18)
+            - params["amount"],
+        )
+        for _, params in calls
     ]
 
 
