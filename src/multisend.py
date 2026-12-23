@@ -49,9 +49,10 @@ def prepend_unwrap_if_necessary(
     is used here: if wrapped_amount is None, then the transfers are
     all COW transfers, while if it is a number, then the trasnfers are
     (wrapped) native token transfers. In the case of native transfers
-    it checks if the total outgoing ETH is sufficient
-    and unwraps entire WETH balance when it isn't.
-    Raises if the ETH + WETH balance is still insufficient.
+    it checks if the ETH balance covers the total outgoing ETH
+    and unwraps the missing amount of WETH when it doesn't.
+    Raises if the WETH balance does not cover this unwrap and the
+    outgoing WETH transfers.
     """
     if wrapped_amount is None:
         # case of COW transfers
@@ -60,22 +61,23 @@ def prepend_unwrap_if_necessary(
     eth_balance = client.get_balance(web3.to_checksum_address(safe_address))
     # Amount of outgoing ETH from transfer
     eth_needed = sum(t.value for t in transactions)
-    weth_needed = wrapped_amount
-    if eth_balance < eth_needed:
-        weth = weth9(client.w3, wrapped_native_token)
-        weth_balance = weth.functions.balanceOf(safe_address).call()
-        weth_unwrap_amount = eth_needed - eth_balance
+    weth_unwrap_amount = max(eth_needed - eth_balance, 0)
+    # WETH has to cover the unwrap and the outgoing WETH transfers
+    weth_needed = weth_unwrap_amount + wrapped_amount
 
-        if weth_balance + eth_balance < eth_needed + weth_needed:
-            message = (
-                f"{safe_address} has insufficient WETH + ETH balance for transaction!"
-                f"Additional {(weth_unwrap_amount - weth_balance) / 10**18} WETH required to "
-                "execute."
-            )
-            if not skip_validation:
-                raise ValueError(message)
-            log.warning(f"{message} - proceeding to build transaction anyway")
+    weth = weth9(client.w3, wrapped_native_token)
+    weth_balance = weth.functions.balanceOf(safe_address).call()
+    if weth_balance < weth_needed:
+        message = (
+            f"{safe_address} has insufficient WETH + ETH balance for transaction!"
+            f"Additional {(weth_needed - weth_balance) / 10**18} WETH required to "
+            "execute."
+        )
+        if not skip_validation:
+            raise ValueError(message)
+        log.warning(f"{message} - proceeding to build transaction anyway")
 
+    if weth_unwrap_amount > 0:
         log.info(f"prepending unwrap of {weth_unwrap_amount / 10**18}")
         transactions.insert(
             0,

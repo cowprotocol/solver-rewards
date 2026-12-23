@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import MagicMock, patch
 
 from dune_client.types import Address
 from eth_typing import URI
@@ -154,6 +155,72 @@ class TestMultiSend(unittest.TestCase):
                 "000000000000000000000000000f000000000000000000000000000000000000",
             ),
         )
+
+
+class TestUnwrapWithWrappedTransfers(unittest.TestCase):
+    """Payouts of 10 ETH, plus WETH transfers, from a safe with mocked balances"""
+
+    def setUp(self) -> None:
+        config = PaymentConfig.from_network(Network.MAINNET)
+        self.safe_address = config.payment_safe_address_native
+        self.weth_address = config.wrapped_native_token_address
+
+    def prepend_unwrap(
+        self, eth: int, weth: int, wrapped: int, skip_validation: bool = False
+    ):
+        client = MagicMock()
+        client.get_balance.return_value = eth * 10**18
+        weth_contract = MagicMock(address=self.weth_address)
+        weth_contract.functions.balanceOf.return_value.call.return_value = weth * 10**18
+        weth_contract.encode_abi.return_value = b""
+        transactions = [
+            Transfer(
+                token=None, recipient=Address.zero(), amount_wei=10 * 10**18
+            ).as_multisend_tx(),
+            Transfer(
+                token=Token(self.weth_address, 18),
+                recipient=Address.zero(),
+                amount_wei=wrapped * 10**18,
+            ).as_multisend_tx(),
+        ]
+        with patch("src.multisend.weth9", return_value=weth_contract):
+            result = prepend_unwrap_if_necessary(
+                client,
+                self.safe_address,
+                transactions,
+                self.weth_address,
+                skip_validation=skip_validation,
+                wrapped_amount=wrapped * 10**18,
+            )
+        return result, weth_contract
+
+    def test_missing_weth_includes_wrapped_transfers(self):
+        # 5 WETH to unwrap + 3 WETH to transfer
+        for weth, missing in [(6, "2.0"), (2, "6.0")]:
+            with self.subTest(weth=weth):
+                with self.assertRaisesRegex(ValueError, f"Additional {missing} WETH"):
+                    self.prepend_unwrap(eth=5, weth=weth, wrapped=3)
+
+    def test_missing_weth_without_unwrap(self):
+        with self.assertRaisesRegex(ValueError, "Additional 4.0 WETH"):
+            self.prepend_unwrap(eth=100, weth=1, wrapped=5)
+
+        with self.assertLogs("src.multisend", "WARNING") as logs:
+            transactions, _ = self.prepend_unwrap(
+                eth=100, weth=1, wrapped=5, skip_validation=True
+            )
+        self.assertIn("Additional 4.0 WETH", logs.output[0])
+        self.assertEqual(2, len(transactions))  # nothing to unwrap
+
+    def test_sufficient_balance(self):
+        transactions, weth_contract = self.prepend_unwrap(eth=5, weth=8, wrapped=3)
+        self.assertEqual(3, len(transactions))
+        weth_contract.encode_abi.assert_called_once_with(
+            abi_element_identifier="withdraw", args=[5 * 10**18]
+        )
+
+        transactions, _ = self.prepend_unwrap(eth=10, weth=3, wrapped=3)
+        self.assertEqual(2, len(transactions))
 
 
 if __name__ == "__main__":
