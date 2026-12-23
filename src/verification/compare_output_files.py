@@ -32,14 +32,17 @@ Safe CSV columns (transaction export format):
 
 The Dune CSV must contain at minimum:
     name, solver_address, reward_target, quote_reward,
-    native_token_transfer, cow_transfer, overdraft
+    native_token_transfer, solve_reward, overdraft
 
 From CIP-94 on, Dune query 2510345 also returns hodl_address,
-quote_reward_to_reward_target, quote_reward_to_hodl_address,
-cow_transfer_to_reward_target and cow_transfer_to_hodl_address: for a solver with
+quote_reward_to_reward_address, quote_reward_to_hodl_address,
+solve_reward_to_reward_address and solve_reward_to_hodl_address: for a solver with
 a HODL safe, 20% of each COW transfer goes to the HODL safe and the rest to the
 reward target. When those columns are absent (CSVs of earlier periods), all COW is
 expected at the reward target.
+
+Export the CSV with the withhold_overdrafts parameter of the query set to false:
+this script withholds the overdrafts itself (see --node-url).
 
 Exit status is 0 if no errors were found (warnings are still reported), and 1
 otherwise. A missing or unmatched transfer above the native/COW threshold is
@@ -195,12 +198,18 @@ class DuneReward:  # pylint: disable=too-many-instance-attributes
         threshold check below is gated on a nonzero amount, so an empty value here
         never needs to be matched against a transfer.
 
-        The CIP-94 split columns are optional: when ``*_to_reward_target`` is absent or
+        The CIP-94 split columns are optional: when ``*_to_reward_address`` is absent or
         null, the whole amount is expected at the reward target.
+
+        ``solve_reward`` and the split columns are also read under the names they had
+        before dune-queries#475 (``cow_transfer``, ``*_to_reward_target``,
+        ``cow_transfer_to_hodl_address``).
         """
 
-        def optional_amount(key: str) -> Optional[float]:
-            value = row.get(key)
+        def renamed(key: str, old_key: str) -> object:
+            return row[key] if key in row else row.get(old_key)
+
+        def optional_amount(value: object) -> Optional[float]:
             if value is None or (isinstance(value, str) and not value.strip()):
                 return None
             return parse_amount(value)
@@ -211,7 +220,7 @@ class DuneReward:  # pylint: disable=too-many-instance-attributes
             reward_target=(row.get("reward_target") or "").strip().lower(),
             quote_reward=parse_amount(row.get("quote_reward")),
             native_token_transfer=parse_amount(row.get("native_token_transfer")),
-            cow_transfer=parse_amount(row.get("cow_transfer")),
+            cow_transfer=parse_amount(renamed("solve_reward", "cow_transfer")),
             overdraft=parse_amount(row.get("overdraft")),
             reimbursement_native_token=parse_amount(
                 row.get("reimbursement_native_token")
@@ -222,13 +231,17 @@ class DuneReward:  # pylint: disable=too-many-instance-attributes
                 row.get("quote_reward_to_hodl_address")
             ),
             cow_transfer_to_hodl_address=parse_amount(
-                row.get("cow_transfer_to_hodl_address")
+                renamed("solve_reward_to_hodl_address", "cow_transfer_to_hodl_address")
             ),
             quote_reward_to_reward_target=optional_amount(
-                "quote_reward_to_reward_target"
+                renamed(
+                    "quote_reward_to_reward_address", "quote_reward_to_reward_target"
+                )
             ),
             cow_transfer_to_reward_target=optional_amount(
-                "cow_transfer_to_reward_target"
+                renamed(
+                    "solve_reward_to_reward_address", "cow_transfer_to_reward_target"
+                )
             ),
         )
 
@@ -450,7 +463,7 @@ def apply_overdraft_deductions(
 
     Returns the rewards with the reduced transfers and the part of this period's
     overdraft that is still added to the contract, and the expected repayment
-    (`payOverdraft`) per solver address in native token units.
+    (`overrideBalance`) per solver address in native token units.
     """
     adjusted: list[DuneReward] = []
     repayments: dict[str, float] = {}
@@ -667,8 +680,9 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
         ``solver_address``.
 
     Overdraft repayment verification (optional):
-        If ``repayment_entries`` (decoded `payOverdraft(account)` calls, with the
-        value sent as amount) is provided, each of the ``expected_repayments``
+        If ``repayment_entries`` (decoded `overrideBalance(account, amount)` calls,
+        with the reduction of the outstanding overdraft as amount) is provided, each
+        of the ``expected_repayments``
         (solver address -> amount, from ``apply_overdraft_deductions``) is matched
         against an entry for that address. A repayment that is not expected is an
         error, however small: it reduces what a solver owes.
@@ -922,7 +936,7 @@ def compare_safe_exports(  # pylint: disable=too-many-arguments,too-many-locals,
                 native_threshold,
             )
 
-    # Overdraft repayments (optional): `payOverdraft` calls against the expected ones.
+    # Overdraft repayments (optional): `overrideBalance` calls against the expected ones.
     if repayment_entries is not None:
         remaining_repayments = list(repayment_entries)
         names = {r.solver_address: r for r in dune_rewards}
@@ -1383,7 +1397,7 @@ def _resolve_overdraft_entries(
 ) -> tuple[Optional[list], Optional[list]]:
     """Decodes the overdrafts calldata, if any was given.
 
-    Returns the new overdrafts (`addOverdraft`) and the repayments (`payOverdraft`).
+    Returns the new overdrafts (`addOverdraft`) and the repayments (`overrideBalance`).
     """
     # pylint: disable=import-outside-toplevel
     calldata = _read_calldata_arg(args.overdraft_calldata, args.overdraft_calldata_file)
@@ -1399,7 +1413,9 @@ def _resolve_overdraft_entries(
     write_overdrafts_csv(
         entries, os.path.join(args.out_dir, f"decoded-overdrafts-{args.network}.csv")
     )
-    repayments = decode_overdraft_repayments(calldata, args.network)
+    repayments = decode_overdraft_repayments(
+        calldata, args.network, args.node_url, CHAIN_IDS[args.network]
+    )
     write_overdrafts_csv(
         repayments,
         os.path.join(args.out_dir, f"decoded-overdraft-repayments-{args.network}.csv"),

@@ -675,7 +675,7 @@ class TestFromCsvRowWithTypedValues(unittest.TestCase):
                 "reward_target": "0xTA",
                 "quote_reward": 10.0,
                 "native_token_transfer": 0.5,
-                "cow_transfer": 100,
+                "solve_reward": 100,
                 "overdraft": -0.2,
             }
         )
@@ -1229,12 +1229,12 @@ class TestHodlSplit(unittest.TestCase):
                 "reward_target": self.TARGET,
                 "hodl_address": self.HODL,
                 "quote_reward": "100",
-                "quote_reward_to_reward_target": "80",
+                "quote_reward_to_reward_address": "80",
                 "quote_reward_to_hodl_address": "20",
                 "native_token_transfer": "0",
-                "cow_transfer": "1000",
-                "cow_transfer_to_reward_target": "800",
-                "cow_transfer_to_hodl_address": "200",
+                "solve_reward": "1000",
+                "solve_reward_to_reward_address": "800",
+                "solve_reward_to_hodl_address": "200",
                 "overdraft": "",
             }
         )
@@ -1281,7 +1281,7 @@ class TestHodlSplit(unittest.TestCase):
                 "solver_address": self.SOLVER,
                 "reward_target": self.TARGET,
                 "quote_reward": "100",
-                "cow_transfer": "1000",
+                "solve_reward": "1000",
             }
         )
         report = self._compare(
@@ -1299,11 +1299,11 @@ class TestHodlSplit(unittest.TestCase):
                 "reward_target": self.TARGET,
                 "hodl_address": None,
                 "quote_reward": 100.0,
-                "quote_reward_to_reward_target": 100.0,
+                "quote_reward_to_reward_address": 100.0,
                 "quote_reward_to_hodl_address": None,
-                "cow_transfer": 1000.0,
-                "cow_transfer_to_reward_target": 1000.0,
-                "cow_transfer_to_hodl_address": None,
+                "solve_reward": 1000.0,
+                "solve_reward_to_reward_address": 1000.0,
+                "solve_reward_to_hodl_address": None,
             }
         )
         report = self._compare(
@@ -1311,15 +1311,32 @@ class TestHodlSplit(unittest.TestCase):
         )
         self.assertEqual(report.issues, [])
 
+    def test_column_names_from_before_the_rename_are_read(self):
+        reward = DuneReward.from_csv_row(
+            {
+                "name": "prod-solver",
+                "solver_address": self.SOLVER,
+                "reward_target": self.TARGET,
+                "hodl_address": self.HODL,
+                "quote_reward": "100",
+                "quote_reward_to_reward_target": "80",
+                "quote_reward_to_hodl_address": "20",
+                "cow_transfer": "1000",
+                "cow_transfer_to_reward_target": "800",
+                "cow_transfer_to_hodl_address": "200",
+            }
+        )
+        self.assertEqual(reward, self._hodl_reward())
+
     def test_hodl_amount_without_address_is_error(self):
         reward = DuneReward.from_csv_row(
             {
                 "name": "prod-solver",
                 "solver_address": self.SOLVER,
                 "reward_target": self.TARGET,
-                "cow_transfer": "1000",
-                "cow_transfer_to_reward_target": "800",
-                "cow_transfer_to_hodl_address": "200",
+                "solve_reward": "1000",
+                "solve_reward_to_reward_address": "800",
+                "solve_reward_to_hodl_address": "200",
             }
         )
         report = self._compare([reward], [_cow_t(self.TARGET, 800)])

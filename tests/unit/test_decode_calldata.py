@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from eth_abi import encode
 from safe_eth.safe.multi_send import MultiSendOperation, MultiSendTx
@@ -73,6 +74,20 @@ def _overdraft_tx(account: str, amount_wei: int) -> MultiSendTx:
     return MultiSendTx(
         operation=MultiSendOperation.CALL,
         to=_OVERDRAFTS_ADDRESS,
+        value=0,
+        data=data,
+    )
+
+
+def _override_balance_tx(
+    account: str, amount_wei: int, to: str = _OVERDRAFTS_ADDRESS
+) -> MultiSendTx:
+    data = _OVERDRAFTS.encode_abi(
+        abi_element_identifier="overrideBalance", args=[account, amount_wei]
+    )
+    return MultiSendTx(
+        operation=MultiSendOperation.CALL,
+        to=to,
         value=0,
         data=data,
     )
@@ -202,35 +217,36 @@ class TestDecodeOverdrafts(unittest.TestCase):
         self.assertAlmostEqual(entries[1].amount, 0.3)
 
     def test_overdrafts_and_repayments_are_told_apart(self):
-        repayment = MultiSendTx(
-            operation=MultiSendOperation.CALL,
-            to=_overdraft_tx(_RECEIVER_1, 1).to,
-            value=2 * 10**17,
-            data=_OVERDRAFTS.encode_abi(
-                abi_element_identifier="payOverdraft", args=[_RECEIVER_2]
-            ),
-        )
+        repayment = _override_balance_tx(_RECEIVER_2, 3 * 10**17)
         calldata = _build_multisend([_overdraft_tx(_RECEIVER_1, 10**17), repayment])
         (entry,) = decode_overdrafts(calldata, "mainnet")
         self.assertEqual(entry.account, _RECEIVER_1.lower())
         self.assertAlmostEqual(entry.amount, 0.1)
-        (repaid,) = decode_overdraft_repayments(calldata, "mainnet")
+        with patch(
+            "src.verification.decode_calldata.fetch_outstanding_overdrafts",
+            return_value={_RECEIVER_2.lower(): 0.5},
+        ) as fetch:
+            (repaid,) = decode_overdraft_repayments(calldata, "mainnet", "node", 1)
+        fetch.assert_called_once_with("node", "mainnet", 1, [_RECEIVER_2])
         self.assertEqual(repaid.account, _RECEIVER_2.lower())
         self.assertAlmostEqual(repaid.amount, 0.2)
 
+    def test_repayments_are_not_decoded_without_a_node(self):
+        calldata = _build_multisend([_override_balance_tx(_RECEIVER_2, 3 * 10**17)])
+        with self.assertRaisesRegex(ValueError, "pass a node"):
+            decode_overdraft_repayments(calldata, "mainnet", None, 1)
+        calldata = _build_multisend([_overdraft_tx(_RECEIVER_1, 10**17)])
+        self.assertEqual(decode_overdraft_repayments(calldata, "mainnet", None, 1), [])
+
     def test_call_to_another_contract_is_rejected(self):
-        repayment = MultiSendTx(
-            operation=MultiSendOperation.CALL,
-            to="0x0000000000000000000000000000000000000abc",
-            value=2 * 10**17,
-            data=_OVERDRAFTS.encode_abi(
-                abi_element_identifier="payOverdraft", args=[_RECEIVER_2]
-            ),
+        repayment = _override_balance_tx(
+            _RECEIVER_2, 3 * 10**17, to="0x0000000000000000000000000000000000000abc"
         )
         calldata = _build_multisend([_overdraft_tx(_RECEIVER_1, 10**17), repayment])
-        for decode in (decode_overdrafts, decode_overdraft_repayments):
-            with self.assertRaisesRegex(ValueError, "not the overdrafts contract"):
-                decode(calldata, "mainnet")
+        with self.assertRaisesRegex(ValueError, "not the overdrafts contract"):
+            decode_overdrafts(calldata, "mainnet")
+        with self.assertRaisesRegex(ValueError, "not the overdrafts contract"):
+            decode_overdraft_repayments(calldata, "mainnet", "node", 1)
 
 
 class TestWriteCsvHelpers(unittest.TestCase):
