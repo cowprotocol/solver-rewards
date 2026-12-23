@@ -522,7 +522,8 @@ def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too
                     period=period,
                     account=payout_datum.solver,
                     name=payout_datum.solver_name,
-                    wei=-overdraft_change_wei,
+                    overdraft_wei=outstanding_overdrafts[payout_datum.solver],
+                    payment_wei=-overdraft_change_wei,
                 )
             )
         transfers += solver_transfers

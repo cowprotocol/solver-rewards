@@ -45,9 +45,3 @@ def fetch_outstanding_overdrafts(
             overdrafts[solver] = balance
     log.info(f"Found outstanding overdrafts for {len(overdrafts)} solver(s).")
     return overdrafts
-
-
-def fetch_overdraft_payouts_safe(config: AccountingConfig) -> Address:
-    """The address the overdrafts contract forwards overdraft repayments to."""
-    contract = _overdrafts_contract(config)
-    return Address(contract.functions.PayoutsSafeAddress().call())

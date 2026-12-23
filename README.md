@@ -47,12 +47,13 @@ transfers to the HODL safe.
 
 The overdrafts transaction then updates the contract with the net change per solver:
 
-- a repayment (`payOverdraft`) if more was withheld than the overdraft of this period. The
-  repayment is paid in the native token from the payment safe, and the contract forwards
-  it to its payouts safe: if that is the payment safe, no funds leave it. The native
-  transfers transaction, which is executed first, unwraps enough of the native token for
-  it. A repayment larger than the overdraft at execution time (the solver repaid in the
-  meantime) reverts the overdrafts transaction, which then has to be proposed again.
+- a repayment (`overrideBalance`) if more was withheld than the overdraft of this period.
+  The overdraft of the solver in the contract is set to its outstanding overdraft minus
+  the repayment. No native token is transferred. Only an admin of the contract can make
+  this call, so the payment safe has to be one. The call sets the overdraft that was
+  computed when the payout script ran: if the overdraft of the solver has changed since
+  (the solver repaid in the meantime), the overdrafts transaction has to be proposed
+  again.
 - a new overdraft (`addOverdraft`) for the part of this period's overdraft that the
   transfers of the solver do not cover.
 
