@@ -132,6 +132,42 @@ python -m src.fetch.transfer_file --start 2023-03-14 --post-tx True
 which would run for the accounting period March 14 - 21, 2023, using the Post CIP-20 reward scheme and post the payout
 transaction directly to the safe (i.e. without generating a CSV file).
 
+### Solana
+
+Solana payouts have their own script and follow the EVM logic (rewards, penalties, service fee,
+HODL split, protocol and partner fees), with the transfers on two chains:
+
+- **SOL on Solana** (slippage, protocol and partner fees): proposed to the
+  [Squads payouts multisig](https://app.squads.so/squads/AwardVwXauUJK8KNdsPij6i5qBoiZjtDPpXfTNkUrGVx/transactions),
+  in batches of at most 10 transfers per Squads transaction.
+- **COW on mainnet** (rewards): proposed to the mainnet payouts Safe like the COW transfers of the
+  EVM networks, at the current nonce plus `SOLANA_NONCE_MODIFIER` (default 13, after the EVM
+  networks; `NONCE_MODIFIER` of the EVM networks does not apply).
+
+Both are always written to CSV files (`transfers-solana-<period>-NATIVE.csv` and `-COW.csv`):
+
+```shell
+# build and check the proposals without sending anything
+python -m src.fetch.solana_transfer_file --start 2026-12-15 --post-tx --dry-run
+# propose the transfers and post the results to Slack
+python -m src.fetch.solana_transfer_file --start 2026-12-15 --post-tx
+```
+
+Proposing the SOL transfers requires `SOLANA_PROPOSER_PK` (base58 secret key) or
+`SOLANA_PROPOSER_KEYPAIR` (path to a solana-keygen JSON keypair file) of a multisig member with
+`Initiate` permission. The proposer pays the rent of the transaction and proposal accounts
+(reclaimable in the Squads UI), and does not vote. Proposing the COW transfers requires the same
+variables as for the EVM networks (`PROPOSER_PK`, `NODE_URL_MAINNET`,
+`PAYOUTS_SAFE_ADDRESS_MAINNET`, `SAFE_API_KEY`). See `.env.sample` for the other `SOLANA_*`
+variables.
+
+Overdrafts are computed as in the dbt models of Solana: if slippage and rewards are negative in
+total, the quote rewards of the solver are not paid but count against it at their SOL value, and
+what remains negative is the overdraft. As there is no overdrafts contract on Solana, overdrafts
+are only reported, not carried over. The transfers of every solver are
+cross checked against the ones computed by dbt (`fct_solana_accounting_period_solver_transfer`);
+differences are reported as warnings.
+
 ## Validating the Payout Transaction
 
 Please visit this [Notion document](https://www.notion.so/cownation/Solver-Payouts-3dfee64eb3d449ed8157a652cc817a8c).

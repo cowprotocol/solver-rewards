@@ -648,4 +648,123 @@ class AccountingConfig:
         )
 
 
+@dataclass(frozen=True)
+class SolanaAccountingConfig:
+    """Configuration for Solana solver accounting.
+
+    Solana is deliberately not part of `Network`: its native token transfers do not use the
+    EVM machinery (Safe multisends, overdrafts contract), and adding it to the enum would
+    shift the default mainnet nonce modifiers of all other networks.
+
+    Payouts follow the EVM logic: rewards are paid in COW on mainnet (proposed to the mainnet
+    payouts Safe, like the COW transfers of the EVM networks), slippage and protocol/partner
+    fees in SOL on Solana (proposed to the Squads multisig). Overdrafts are computed as in
+    the dbt models of Solana (quote rewards count against them) and, as there is no overdrafts
+    contract on Solana, only reported.
+    """
+
+    # pylint: disable=too-many-instance-attributes
+
+    network_name: str
+    analytics_db_url: str
+    network_db_name: str
+    schema: str
+    table_name: str
+    environments: tuple[str, ...]
+    native_token_decimals: int
+    min_native_token_transfer: int
+    csv_output_dir: Path
+    slack_channel: str | None
+    slack_token: str | None
+    rpc_url: str
+    squads_multisig_address: str
+    squads_vault_index: int
+    squads_vault_address: str
+    proposer_private_key: str | None
+    proposer_keypair_path: Path | None
+    max_transfers_per_proposal: int
+    partner_fees_table: str
+    dbt_solver_transfers_table: str
+    protocol_fee_recipient: str
+    cow_token_address: Address
+    min_cow_transfer: int
+    service_fee_factor: Fraction
+    hodl_share: Fraction
+    hodl_safes_db_name: str
+    hodl_safes_table: str
+    cow_nonce_modifier: int
+
+    @property
+    def squads_transactions_url(self) -> str:
+        """Squads UI page listing the transactions of the multisig"""
+        return f"https://app.squads.so/squads/{self.squads_vault_address}/transactions"
+
+    @staticmethod
+    def from_env() -> SolanaAccountingConfig:
+        """Initialize Solana accounting config from environment variables."""
+        project_root_dir = Path(__file__).parent.parent
+        return SolanaAccountingConfig(
+            network_name="solana",
+            analytics_db_url=os.environ.get("ANALYTICS_DB_URL", ""),
+            network_db_name="solana",
+            schema="dbt",
+            table_name="fct_solana_data_per_solver_and_accounting_period",
+            environments=("prod",),  # there is no staging (barn) database on Solana
+            native_token_decimals=9,  # amounts are in lamports
+            min_native_token_transfer=10**4,  # 0.00001 SOL
+            csv_output_dir=project_root_dir / Path("out"),
+            slack_channel=os.getenv("SLACK_CHANNEL", None),
+            slack_token=os.getenv("SLACK_TOKEN", None),
+            rpc_url=os.getenv("SOLANA_NODE_URL", "https://api.mainnet-beta.solana.com"),
+            # Squads v4 multisig account (shown in the settings of the Squads UI), and the
+            # index and address of its vault holding the funds (the address in the UI's URLs)
+            squads_multisig_address=os.getenv(
+                "SOLANA_PAYOUTS_MULTISIG_ADDRESS",
+                "CrSbkzBtCgm5y2oqB7zCrcxKqtSLFsBSk8DiP1PHSXK2",
+            ),
+            squads_vault_index=int(os.getenv("SOLANA_PAYOUTS_VAULT_INDEX", "0")),
+            squads_vault_address=os.getenv(
+                "SOLANA_PAYOUTS_VAULT_ADDRESS",
+                "AwardVwXauUJK8KNdsPij6i5qBoiZjtDPpXfTNkUrGVx",
+            ),
+            # base58 secret key, as exported by Phantom/Backpack
+            proposer_private_key=os.getenv("SOLANA_PROPOSER_PK") or None,
+            # alternatively, a solana-keygen JSON keypair file
+            proposer_keypair_path=(
+                Path(os.environ["SOLANA_PROPOSER_KEYPAIR"]).expanduser()
+                if os.getenv("SOLANA_PROPOSER_KEYPAIR")
+                else None
+            ),
+            # keeps both the proposal and the later execution below the transaction
+            # size limit of 1232 bytes
+            max_transfers_per_proposal=10,
+            partner_fees_table="fct_solana_partner_and_protocol_fees",
+            # transfers as computed by dbt, to cross check the payouts computed here
+            dbt_solver_transfers_table="fct_solana_accounting_period_solver_transfer",
+            # receives the protocol fees (net of partner fees) and the partner fee cut
+            protocol_fee_recipient=os.getenv(
+                "SOLANA_PROTOCOL_FEE_RECIPIENT",
+                "587C1h79Cht1q689DrUtWajBFPFLNh81azqYZCuB2GxD",
+            ),
+            # COW rewards are paid on mainnet, with the same parameters as on EVM networks
+            cow_token_address=RewardConfig.from_network(
+                Network.MAINNET
+            ).reward_token_address,
+            min_cow_transfer=10**18,  # 1 COW, as on EVM networks
+            service_fee_factor=RewardConfig.from_network(
+                Network.MAINNET
+            ).service_fee_factor,
+            hodl_share=HodlConfig.from_network().hodl_share,
+            hodl_safes_db_name=OrderbookConfig.from_network(
+                Network.MAINNET
+            ).network_db_name,
+            hodl_safes_table=HodlConfig.from_network().hodl_safes_table,
+            # nonce of the COW transfers in the mainnet payouts Safe: current nonce plus
+            # this modifier, after the transactions of the EVM networks (the mainnet run
+            # uses modifiers 9 to 12). Not NONCE_MODIFIER: a value set for an EVM network
+            # would put the Solana transaction in the slot of that network.
+            cow_nonce_modifier=int(os.getenv("SOLANA_NONCE_MODIFIER", "13")),
+        )
+
+
 web3 = Web3(Web3.HTTPProvider(NodeConfig.from_env().node_url))

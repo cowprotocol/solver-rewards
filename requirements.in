@@ -12,6 +12,7 @@ sqlalchemy-stubs
 pandas
 numpy
 python-dateutil
+solders
 # dev dependencies
 black
 mypy

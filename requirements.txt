@@ -97,6 +97,8 @@ iniconfig==2.1.0
     # via pytest
 isort==6.0.1
     # via pylint
+jsonalias==0.1.1
+    # via solders
 marshmallow==3.26.1
     # via dataclasses-json
 mccabe==0.7.0
@@ -198,6 +200,8 @@ six==1.17.0
     # via python-dateutil
 slackclient==2.9.4
     # via -r requirements.in
+solders==0.29.0
+    # via -r requirements.in
 sqlalchemy==2.0.43
     # via -r requirements.in
 sqlalchemy-stubs==0.4
@@ -228,6 +232,7 @@ typing-extensions==4.15.0
     #   mypy
     #   pydantic
     #   pydantic-core
+    #   solders
     #   sqlalchemy
     #   sqlalchemy-stubs
     #   typing-inspect
