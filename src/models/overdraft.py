@@ -63,32 +63,42 @@ class OverdraftRepayment:
     """
     Repayment of a solver's overdraft, withheld from the solver's transfers.
 
-    `wei` is the amount by which the overdraft in the overdrafts contract is reduced.
+    `overdraft_wei` is the overdraft of the solver in the overdrafts contract,
+    `payment_wei` the part of it that is repaid.
     """
 
     period: AccountingPeriod
     account: Address
     name: str
-    wei: int
+    overdraft_wei: int
+    payment_wei: int
+
+    @property
+    def new_overdraft_wei(self) -> int:
+        """Overdraft of the solver after the repayment"""
+        return self.overdraft_wei - self.payment_wei
 
     @property
     def eth(self) -> float:
-        """Returns amount in units"""
-        return self.wei / 10**18
+        """Returns the payment in units"""
+        return self.payment_wei / 10**18
 
     def as_multisend_tx(self) -> MultiSendTx:
         """Converts OverdraftRepayment into encoded MultiSendTx bytes.
 
-        `payOverdraft` reduces the overdraft of the solver by the value sent. It reverts
-        if the value is larger than the overdraft of the solver.
+        `overrideBalance` sets the overdraft of the solver to the amount given. No
+        native token is sent.
         """
         return MultiSendTx(
             operation=MultiSendOperation.CALL,
             to=_overdrafts_contract_address(),
-            value=self.wei,
+            value=0,
             data=OVERDRAFTS_CONTRACT.encode_abi(
-                abi_element_identifier="payOverdraft",
-                args=[Web3.to_checksum_address(self.account.address)],
+                abi_element_identifier="overrideBalance",
+                args=[
+                    Web3.to_checksum_address(self.account.address),
+                    self.new_overdraft_wei,
+                ],
             ),
         )
 

@@ -203,7 +203,8 @@ def test_outstanding_overdraft_fully_repaid(config):
     }
     (repayment,) = result.overdraft_repayments
     assert repayment.account == SOLVER
-    assert repayment.wei == 3 * ETH // 10
+    assert repayment.payment_wei == 3 * ETH // 10
+    assert repayment.new_overdraft_wei == 0
 
 
 def test_outstanding_overdraft_repaid_from_native_and_cow(config):
@@ -219,7 +220,7 @@ def test_outstanding_overdraft_repaid_from_native_and_cow(config):
     assert result.overdrafts == []
     assert amounts(result.transfers) == {(REWARD_TARGET, False): 6_000 * COW}
     (repayment,) = result.overdraft_repayments
-    assert repayment.wei == ETH
+    assert repayment.payment_wei == ETH
 
 
 def test_outstanding_overdraft_partially_repaid(config):
@@ -230,7 +231,8 @@ def test_outstanding_overdraft_partially_repaid(config):
     (repayment,) = result.overdraft_repayments
     # the native transfer of 1 and 1000 COW worth 0.1 native; 0.9 stay outstanding
     # in the contract
-    assert repayment.wei == 11 * ETH // 10
+    assert repayment.payment_wei == 11 * ETH // 10
+    assert repayment.new_overdraft_wei == 9 * ETH // 10
 
 
 def hodl_row(config) -> dict:
@@ -254,7 +256,7 @@ def test_overdraft_is_withheld_from_the_reward_target_first(config):
         (HODL_SAFE, False): 2_200 * COW,
     }
     (repayment,) = result.overdraft_repayments
-    assert repayment.wei == ETH
+    assert repayment.payment_wei == ETH
 
 
 def test_transfers_are_ordered_by_reward_category(config, cow):
@@ -294,7 +296,7 @@ def test_overdraft_larger_than_reward_target_transfers_reduces_hodl(config):
     result = payouts(config, [hodl_row(config)], {SOLVER: 145 * ETH // 100})
     assert amounts(result.transfers) == {(HODL_SAFE, False): 1_500 * COW}
     (repayment,) = result.overdraft_repayments
-    assert repayment.wei == 145 * ETH // 100
+    assert repayment.payment_wei == 145 * ETH // 100
 
 
 def test_hodl_split_without_overdraft_is_unchanged(config):
@@ -343,7 +345,7 @@ def test_new_overdraft_covered_by_quote_reward(config):
     assert result.overdrafts == []
     assert amounts(result.transfers) == {(REWARD_TARGET, False): 1_000 * COW}
     (repayment,) = result.overdraft_repayments
-    assert repayment.wei == ETH // 10
+    assert repayment.payment_wei == ETH // 10
 
 
 def test_new_overdraft_without_transfers(config):
@@ -371,7 +373,30 @@ def test_repayment_never_exceeds_outstanding_overdraft(config):
     for outstanding in [ETH // 1000, ETH // 3, ETH, 3 * ETH]:
         result = payouts(config, [row], {SOLVER: outstanding})
         (repayment,) = result.overdraft_repayments
-        assert 0 < repayment.wei <= outstanding
+        assert 0 < repayment.payment_wei <= outstanding
+
+
+def test_two_repayments_for_one_solver_address_are_rejected(config):
+    repaying_row = solver_row(
+        config,
+        primary_reward_eth=ETH,
+        primary_reward_cow=10_000 * COW,
+        slippage_eth=ETH,
+    )
+    with pytest.raises(AssertionError, match=SOLVER.address):
+        payouts(config, [repaying_row, repaying_row], {SOLVER: ETH // 2})
+
+
+def test_new_overdraft_and_repayment_for_one_solver_address_are_rejected(config):
+    new_overdraft_row = solver_row(config, slippage_eth=-ETH)
+    repaying_row = solver_row(
+        config,
+        primary_reward_eth=ETH,
+        primary_reward_cow=10_000 * COW,
+        slippage_eth=ETH,
+    )
+    with pytest.raises(AssertionError, match=SOLVER.address):
+        payouts(config, [new_overdraft_row, repaying_row], {SOLVER: ETH // 2})
 
 
 # ---------------------------------------------------------------- transactions
@@ -379,36 +404,19 @@ def test_repayment_never_exceeds_outstanding_overdraft(config):
 
 def test_repayment_as_multisend_tx(monkeypatch):
     monkeypatch.setenv("NETWORK", "mainnet")
-    repayment = OverdraftRepayment(PERIOD, SOLVER, "prod-solver", wei=123)
+    repayment = OverdraftRepayment(
+        PERIOD, SOLVER, "prod-solver", overdraft_wei=1000, payment_wei=123
+    )
     tx = repayment.as_multisend_tx()
     assert tx.operation == MultiSendOperation.CALL
     assert tx.to == Web3.to_checksum_address(OVERDRAFTS_CONTRACT_ADDRESS)
-    assert tx.value == 123
+    assert tx.value == 0
     function, params = overdraftsmanager().decode_function_input(tx.data)
-    assert function.fn_name == "payOverdraft"
-    assert params == {"solver": Web3.to_checksum_address(SOLVER.address)}
-
-
-def test_native_reserve_for_repayments(config, monkeypatch):
-    repayments = [
-        OverdraftRepayment(PERIOD, SOLVER, "a", wei=5 * ETH),
-        OverdraftRepayment(PERIOD, OTHER_SOLVER, "b", wei=2 * ETH),
-    ]
-    reserve = transfer_file.native_reserve_for_repayments
-    assert reserve([], config) == 0
-
-    # repayments come back to the payment safe: the largest one has to be available
-    payment_safe = Address(config.payment_config.payment_safe_address_native)
-    monkeypatch.setattr(
-        transfer_file, "fetch_overdraft_payouts_safe", lambda _: payment_safe
-    )
-    assert reserve(repayments, config) == 5 * ETH
-
-    # repayments go elsewhere: all of them are needed
-    monkeypatch.setattr(
-        transfer_file, "fetch_overdraft_payouts_safe", lambda _: OTHER_SOLVER
-    )
-    assert reserve(repayments, config) == 7 * ETH
+    assert function.fn_name == "overrideBalance"
+    assert params == {
+        "solver": Web3.to_checksum_address(SOLVER.address),
+        "amount": 877,
+    }
 
 
 def test_manual_propose_writes_overdraft_calls(config, monkeypatch):
@@ -427,7 +435,9 @@ def test_manual_propose_writes_overdraft_calls(config, monkeypatch):
         transfers_native=[],
         overdrafts=[Overdraft(PERIOD, SOLVER, "a", wei=3 * ETH)],
         overdraft_repayments=[
-            OverdraftRepayment(PERIOD, OTHER_SOLVER, "b", wei=2 * ETH)
+            OverdraftRepayment(
+                PERIOD, OTHER_SOLVER, "b", overdraft_wei=5 * ETH, payment_wei=2 * ETH
+            )
         ],
         period=PERIOD,
         config=config,
@@ -435,8 +445,8 @@ def test_manual_propose_writes_overdraft_calls(config, monkeypatch):
     assert written[f"overdrafts-mainnet-{PERIOD}.csv"] == [
         {"function": "addOverdraft", "solver": SOLVER.address, "amount_wei": 3 * ETH},
         {
-            "function": "payOverdraft",
+            "function": "overrideBalance",
             "solver": OTHER_SOLVER.address,
-            "amount_wei": 2 * ETH,
+            "amount_wei": 3 * ETH,
         },
     ]
