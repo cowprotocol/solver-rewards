@@ -376,6 +376,29 @@ def test_repayment_never_exceeds_outstanding_overdraft(config):
         assert 0 < repayment.payment_wei <= outstanding
 
 
+def test_two_repayments_for_one_solver_address_are_rejected(config):
+    repaying_row = solver_row(
+        config,
+        primary_reward_eth=ETH,
+        primary_reward_cow=10_000 * COW,
+        slippage_eth=ETH,
+    )
+    with pytest.raises(AssertionError, match=SOLVER.address):
+        payouts(config, [repaying_row, repaying_row], {SOLVER: ETH // 2})
+
+
+def test_new_overdraft_and_repayment_for_one_solver_address_are_rejected(config):
+    new_overdraft_row = solver_row(config, slippage_eth=-ETH)
+    repaying_row = solver_row(
+        config,
+        primary_reward_eth=ETH,
+        primary_reward_cow=10_000 * COW,
+        slippage_eth=ETH,
+    )
+    with pytest.raises(AssertionError, match=SOLVER.address):
+        payouts(config, [new_overdraft_row, repaying_row], {SOLVER: ETH // 2})
+
+
 # ---------------------------------------------------------------- transactions
 
 

@@ -432,6 +432,32 @@ def settle_overdraft(
     return transfers, new_overdraft_wei - repaid_wei
 
 
+def assert_one_overdraft_update_per_solver(
+    overdrafts: list[Overdraft], overdraft_repayments: list[OverdraftRepayment]
+) -> None:
+    """Check that no solver address is updated twice in the overdrafts transaction.
+
+    A repayment sets the overdraft of the solver in the contract (`overrideBalance`)
+    to an amount computed from one row of the payout data. With a second update of
+    the same solver address in the transaction, one of the two would overwrite the
+    other instead of adding to it.
+    """
+    updated_solvers = [overdraft.account for overdraft in overdrafts] + [
+        repayment.account for repayment in overdraft_repayments
+    ]
+    solvers_updated_twice = sorted(
+        {
+            solver.address
+            for solver in updated_solvers
+            if updated_solvers.count(solver) > 1
+        }
+    )
+    assert not solvers_updated_twice, (
+        "Solver addresses with more than one overdraft update: "
+        f"{solvers_updated_twice}"
+    )
+
+
 def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too-many-positional-arguments
     solver_payouts: DataFrame,
     partner_payouts: DataFrame,
@@ -480,7 +506,7 @@ def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too
     ------
     AssertionError
         If the columns in the solver_payouts or partner_payouts DataFrame do not match the required
-        columns.
+        columns, or if a solver address has more than one update in the overdrafts transaction.
 
     Notes
     -----
@@ -527,6 +553,7 @@ def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too
                 )
             )
         transfers += solver_transfers
+    assert_one_overdraft_update_per_solver(overdrafts, overdraft_repayments)
 
     total_protocol_fee = int(solver_payouts["protocol_fee_eth"].sum())
     total_partner_fee = int(partner_payouts["partner_fee_eth"].sum())
