@@ -1,4 +1,4 @@
-"""Tests for withholding overdrafts from solver payouts."""
+"""Tests for payout schemas and overdraft withholding."""
 
 from fractions import Fraction
 
@@ -14,6 +14,7 @@ from src.fetch import transfer_file
 from src.fetch.payouts import (
     PARTNER_PAYOUTS_COLUMNS,
     SOLVER_PAYOUTS_COLUMNS,
+    compute_solver_payouts,
     deduct_overdraft,
     prepare_payouts,
 )
@@ -450,3 +451,103 @@ def test_manual_propose_writes_overdraft_calls(config, monkeypatch):
             "amount_wei": 3 * ETH,
         },
     ]
+
+
+class TestPayoutSchemas:
+    @pytest.fixture
+    def frames(self, config):
+        row = solver_row(
+            config,
+            primary_reward_eth=ETH,
+            primary_reward_cow=10_000 * COW,
+            slippage_eth=ETH,
+            protocol_fee_eth=ETH,
+        )
+        return {
+            "solver": pd.DataFrame([row], columns=SOLVER_PAYOUTS_COLUMNS, dtype=object),
+            "partner": pd.DataFrame(
+                [
+                    {
+                        "partner": str(OTHER_SOLVER),
+                        "partner_fee_eth": ETH,
+                        "partner_fee_tax": Fraction(0),
+                    }
+                ],
+                columns=PARTNER_PAYOUTS_COLUMNS,
+                dtype=object,
+            ),
+        }
+
+    @staticmethod
+    def prepare(config, frames):
+        return prepare_payouts(
+            frames["solver"],
+            frames["partner"],
+            PERIOD,
+            config,
+            outstanding_overdrafts={},
+            exchange_rate_native_to_cow=RATE,
+        )
+
+    def test_valid(self, config, frames):
+        result = self.prepare(config, frames)
+        assert result.overdrafts == [] and result.overdraft_repayments == []
+        assert amounts(result.transfers) == {
+            (SOLVER, True): ETH,
+            (REWARD_TARGET, False): 10_000 * COW,
+            (OTHER_SOLVER, True): ETH,
+        }
+
+    def test_reordered(self, config, frames):
+        expected = self.prepare(config, frames)
+        reversed_frames = {key: df.iloc[:, ::-1] for key, df in frames.items()}
+        assert self.prepare(config, reversed_frames) == expected
+
+    @pytest.mark.parametrize("kind", ["solver", "partner"])
+    @pytest.mark.parametrize(
+        "case", ["duplicate", "missing", "unexpected", "replacement"]
+    )
+    def test_invalid(self, config, frames, kind, case):
+        df = frames[kind]
+        duplicate, required = (
+            ("primary_reward_eth", "primary_reward_cow")
+            if kind == "solver"
+            else ("partner_fee_eth", "partner_fee_tax")
+        )
+        if case == "duplicate":
+            frames[kind] = pd.concat([df, df[[duplicate]]], axis=1)
+        elif case == "missing":
+            frames[kind] = df.drop(columns=required)
+        elif case == "unexpected":
+            frames[kind] = df.assign(unexpected=0)
+        else:
+            frames[kind] = df.rename(columns={required: duplicate})
+
+        message = f"^Duplicate {kind} payout columns$" if case == "duplicate" else None
+        with pytest.raises(AssertionError, match=message):
+            self.prepare(config, frames)
+
+    def test_compute_solver_payouts_output(self, config):
+        data = pd.DataFrame(
+            [
+                {
+                    "solver": str(SOLVER),
+                    "solver_name": "prod-solver",
+                    "reward_target": str(REWARD_TARGET),
+                    "pool_address": str(SOLVER),
+                    "service_fee_enabled": False,
+                    "sum_batch_reward_native": ETH,
+                    "sum_batch_reward_cow": 10_000 * COW,
+                    "consistency_reward_native": 0,
+                    "consistency_reward_cow": 0,
+                    "sum_quote_reward_cow": 0,
+                    "sum_protocol_fee_native": 0,
+                    "sum_network_fee_native": 0,
+                    "sum_slippage_native": 0,
+                }
+            ]
+        )
+        result = compute_solver_payouts(data, config, pd.DataFrame())
+        assert sorted(result.columns) == sorted(SOLVER_PAYOUTS_COLUMNS)
+        assert result.columns.is_unique
+        assert result.at[0, "primary_reward_eth"] == ETH
