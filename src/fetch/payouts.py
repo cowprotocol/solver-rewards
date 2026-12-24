@@ -520,7 +520,13 @@ def prepare_payouts(  # pylint: disable=too-many-locals, too-many-arguments, too
     """
 
     assert set(SOLVER_PAYOUTS_COLUMNS) == set(solver_payouts.columns)
+    assert len(SOLVER_PAYOUTS_COLUMNS) == len(
+        solver_payouts.columns
+    ), "Duplicate solver payout columns"
     assert set(PARTNER_PAYOUTS_COLUMNS) == set(partner_payouts.columns)
+    assert len(PARTNER_PAYOUTS_COLUMNS) == len(
+        partner_payouts.columns
+    ), "Duplicate partner payout columns"
 
     overdrafts: list[Overdraft] = []
     overdraft_repayments: list[OverdraftRepayment] = []
@@ -741,6 +747,9 @@ def compute_solver_payouts(
     solver_payouts = solver_payouts.sort_values(by="solver")
 
     assert set(solver_payouts.columns) == set(SOLVER_PAYOUTS_COLUMNS)
+    assert len(solver_payouts.columns) == len(
+        SOLVER_PAYOUTS_COLUMNS
+    ), "Duplicate solver payout columns"
 
     return solver_payouts
 
