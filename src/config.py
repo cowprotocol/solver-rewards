@@ -345,12 +345,12 @@ class PaymentConfig:
                 "",
             )
         )
-        payment_safe_address_native = Web3.to_checksum_address(
-            os.environ.get(
-                "PAYOUTS_SAFE_ADDRESS",
-                "",
-            )
-        )
+        native_safe_address = os.environ.get("PAYOUTS_SAFE_ADDRESS", "")
+        if not native_safe_address and network == Network.MAINNET:
+            # Only on mainnet: on other networks, a missing address has to fail instead of
+            # silently using the address of the mainnet Safe.
+            native_safe_address = payment_safe_address_cow
+        payment_safe_address_native = Web3.to_checksum_address(native_safe_address)
 
         # mainnet transaction nonces are increased by this modifier to allow for proposing
         # multiple transactions on mainnet
