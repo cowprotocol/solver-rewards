@@ -709,7 +709,7 @@ class SolanaAccountingConfig:
             network_db_name="solana",
             schema="dbt",
             table_name="fct_solana_data_per_solver_and_accounting_period",
-            environments=("prod",),  # there is no staging (barn) database on Solana
+            environments=("prod",),  # we don't do accounting on staging Solana
             native_token_decimals=9,  # amounts are in lamports
             min_native_token_transfer=10**4,  # 0.00001 SOL
             csv_output_dir=project_root_dir / Path("out"),
