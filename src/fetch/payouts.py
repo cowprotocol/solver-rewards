@@ -854,13 +854,14 @@ def summarize_payments(  # pylint: disable=too-many-locals
     consistency_reward = solver_payouts["consistency_reward_cow"].sum()
     quote_reward = solver_payouts["quote_reward_cow"].sum()
     protocol_fee = solver_payouts["protocol_fee_eth"].sum()
+    # Match total_cow_reward: penalties do not reduce fees on quote rewards
+    # or on other solvers' positive competition rewards.
+    competition_rewards = (
+        solver_payouts["primary_reward_cow"] + solver_payouts["consistency_reward_cow"]
+    )
     service_fee = sum(
         solver_payouts["service_fee"]
-        * (
-            solver_payouts["primary_reward_cow"]
-            + solver_payouts["consistency_reward_cow"]
-            + solver_payouts["quote_reward_cow"]
-        )
+        * (competition_rewards.clip(lower=0) + solver_payouts["quote_reward_cow"])
     )
     partner_fee = partner_payouts["partner_fee_eth"].sum()
     partner_fee_taxed = sum(
