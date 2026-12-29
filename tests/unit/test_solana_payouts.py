@@ -146,7 +146,7 @@ class TestSolanaPayouts(unittest.TestCase):
         self.assertEqual(payouts.cow_transfers, [])
         self.assertEqual(
             [o.lamports for o in payouts.overdrafts],
-            [10**9 - 10**6 - quote // COW_PER_LAMPORT],
+            [((10**9 - 10**6) * COW_PER_LAMPORT - quote) // COW_PER_LAMPORT],
         )
 
     def test_overdraft_covered_by_quote_rewards(self):
@@ -160,13 +160,76 @@ class TestSolanaPayouts(unittest.TestCase):
             sum_quote_reward_cow=quote,
         )
         payouts = self.compute(row)
-        remaining_lamports = quote // COW_PER_LAMPORT - (10**9 - 10**6)
         self.assertEqual(payouts.native_transfers, [])
         self.assertEqual(
             [t.amount_wei for t in payouts.cow_transfers],
-            [remaining_lamports * COW_PER_LAMPORT],
+            [quote - (10**9 - 10**6) * COW_PER_LAMPORT],
         )
         self.assertEqual(payouts.overdrafts, [])
+
+    def test_negative_slippage_reduces_cow_after_fee(self):
+        # the service fee is taken from the full rewards, not from the net amount
+        row = solver_row(
+            "prod-Grafiks",
+            service_fee=True,
+            sum_slippage_native=-(10**9),
+            sum_batch_reward_cow=8 * COW,
+            sum_quote_reward_cow=2 * COW,
+        )
+        payouts = self.compute(row)
+        after_fee = int(10 * COW * (1 - self.config.service_fee_factor))
+        self.assertEqual(payouts.native_transfers, [])
+        self.assertEqual(
+            sum(t.amount_wei for t in payouts.cow_transfers),
+            after_fee - 10**9 * COW_PER_LAMPORT,
+        )
+        self.assertEqual(payouts.overdrafts, [])
+
+    def test_negative_rewards_reduce_slippage(self):
+        # quote rewards are netted with the other rewards, they are not paid in COW. There
+        # is no service fee, as the sum of the rewards is negative.
+        row = solver_row(
+            "prod-Grafiks",
+            service_fee=True,
+            sum_slippage_native=10**9,
+            sum_batch_reward_cow=-(10**8) * COW_PER_LAMPORT,
+            sum_quote_reward_cow=4 * 10**7 * COW_PER_LAMPORT,
+        )
+        payouts = self.compute(row)
+        self.assertEqual(
+            [t.amount_lamports for t in payouts.native_transfers],
+            [10**9 - 10**8 + 4 * 10**7],
+        )
+        self.assertEqual(payouts.cow_transfers, [])
+        self.assertEqual(payouts.overdrafts, [])
+
+    def test_quote_rewards_outweigh_negative_rewards(self):
+        # the rewards are positive in total: slippage is paid in SOL, and the service fee
+        # is taken from the total
+        row = solver_row(
+            "prod-Grafiks",
+            service_fee=True,
+            sum_slippage_native=10**9,
+            sum_batch_reward_cow=-2 * COW,
+            sum_quote_reward_cow=12 * COW,
+        )
+        payouts = self.compute(row)
+        self.assertEqual([t.amount_lamports for t in payouts.native_transfers], [10**9])
+        self.assertEqual(
+            sum(t.amount_wei for t in payouts.cow_transfers),
+            int(10 * COW * (1 - self.config.service_fee_factor)),
+        )
+
+    def test_negative_rewards_exceed_slippage(self):
+        row = solver_row(
+            "prod-Jupiter",
+            sum_slippage_native=10**7,
+            sum_batch_reward_cow=-(10**8) * COW_PER_LAMPORT,
+        )
+        payouts = self.compute(row)
+        self.assertEqual(payouts.native_transfers, [])
+        self.assertEqual(payouts.cow_transfers, [])
+        self.assertEqual([o.lamports for o in payouts.overdrafts], [9 * 10**7])
 
     def test_overdraft_without_quote_rewards(self):
         row = solver_row("prod-Jupiter", sum_slippage_native=-(10**9))

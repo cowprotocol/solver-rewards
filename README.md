@@ -134,8 +134,8 @@ transaction directly to the safe (i.e. without generating a CSV file).
 
 ### Solana
 
-Solana payouts have their own script and follow the EVM logic (rewards, penalties, service fee,
-HODL split, protocol and partner fees), with the transfers on two chains:
+Solana payouts have their own script and are computed as in the dbt models of Solana, with the
+transfers on two chains:
 
 - **SOL on Solana** (slippage, protocol and partner fees): proposed to the
   [Squads payouts multisig](https://app.squads.so/squads/AwardVwXauUJK8KNdsPij6i5qBoiZjtDPpXfTNkUrGVx/transactions),
@@ -161,9 +161,11 @@ variables as for the EVM networks (`PROPOSER_PK`, `NODE_URL_MAINNET`,
 `PAYOUTS_SAFE_ADDRESS_MAINNET`, `SAFE_API_KEY`). See `.env.sample` for the other `SOLANA_*`
 variables.
 
-Overdrafts are computed as in the dbt models of Solana: if slippage and rewards are negative in
-total, the quote rewards of the solver are not paid but count against it at their SOL value, and
-what remains negative is the overdraft. As there is no overdrafts contract on Solana, overdrafts
+Performance, consistency and quote rewards are added up in COW, and the service fee is taken from
+the sum if it is positive (never from slippage). Rewards are then paid in COW and slippage in SOL.
+If one of them is negative, it is converted and reduces the other one. If they are negative in
+total, nothing is paid and the total is the overdraft. Unlike on the EVM networks, quote rewards
+are not paid separately. As there is no overdrafts contract on Solana, overdrafts
 are only reported, not carried over. The transfers of every solver are
 cross checked against the ones computed by dbt (`fct_solana_accounting_period_solver_transfer`);
 differences are reported as warnings.

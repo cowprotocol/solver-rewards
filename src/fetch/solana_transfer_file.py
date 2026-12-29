@@ -5,7 +5,7 @@ Usage:
     python -m src.fetch.solana_transfer_file --start 2026-12-02 [--send-to-slack]
     python -m src.fetch.solana_transfer_file --start 2026-12-02 --post-tx [--dry-run]
 
-Payouts are computed as on EVM networks (see `src/fetch/solana_payouts.py`): SOL transfers
+Payouts are computed as in dbt (see `src/fetch/solana_payouts.py`): SOL transfers
 (slippage, protocol and partner fees) on Solana and COW transfers (rewards) on mainnet. Both
 are always written to CSV files. With --post-tx they are also proposed:
 

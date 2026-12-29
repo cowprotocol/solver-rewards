@@ -1,23 +1,28 @@
 """Logic for Solana solver payouts.
 
-The payouts follow the EVM payouts (`src/fetch/payouts.py`) and reuse their per-solver logic
-(`RewardAndPenaltyDatum`), so that rewards, penalties, the service fee, the HODL split and
-overdrafts are computed in exactly the same way. Only where the transfers
-go differs:
+The payouts are computed as in the dbt models of Solana
+(`fct_solana_data_per_solver_and_accounting_period` and
+`fct_solana_accounting_period_solver_transfer`), see `net_payout`:
 
-- COW (rewards net of the service fee, and quote rewards) is paid on mainnet to the (EVM)
-  reward target of the solver, with the HODL share to its HODL safe, like the COW transfers
-  of the EVM networks.
+- The rewards of a solver are the sum of its performance, consistency and quote rewards in
+  COW. The service fee is taken from this sum, if it is positive. There is no service fee on
+  slippage.
+- If the value of rewards and slippage is negative in total, nothing is paid and the total is
+  the overdraft. Otherwise, if one of the two is negative, it reduces the other one.
+
+This differs from the EVM payouts (`src/fetch/payouts.py`), where quote rewards are paid
+separately from the other rewards. The transfers are:
+
+- COW (rewards, reduced by negative slippage) is paid on mainnet to the (EVM) reward target
+  of the solver, with the HODL share to its HODL safe, like the COW transfers of the EVM
+  networks.
 - SOL (slippage, reduced by negative rewards) is paid on Solana to the Solana reward target
   of the solver (falling back to the solver address).
 - Protocol fees (net of partner fees) and the partner fee cut are sent in SOL to the
   protocol fee recipient, partner fees (net of the cut) to the partners.
 
-Overdrafts are handled as in the dbt models of Solana (`overdraft_amount` of
-`fct_solana_accounting_period_solver_transfer`): if slippage and rewards are negative in total,
-the quote rewards of the solver are not paid but count against it, at their SOL value. What
-remains negative is the overdraft. There is no overdrafts contract on Solana, so it is only
-reported and not carried over to later accounting periods.
+There is no overdrafts contract on Solana, so overdrafts are only reported and not carried
+over to later accounting periods.
 """
 
 from __future__ import annotations
@@ -42,7 +47,7 @@ log = set_log(__name__)
 BASE58_ALPHABET = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 
 # Native token transfers of a solver are made on Solana, to its Solana reward target. The
-# EVM logic needs an (EVM) address for them, this placeholder marks them.
+# EVM payout datum needs an (EVM) address for them, this is a placeholder.
 SOLANA_NATIVE_RECIPIENT = Address.zero()
 
 
@@ -89,8 +94,8 @@ class SolanaTransfer:
 
 @dataclass(frozen=True)
 class SolanaOverdraft:
-    """Overdraft of a solver: its negative total payout of the accounting period, after its
-    quote rewards are counted against it (see `payout_with_overdraft`).
+    """Overdraft of a solver: the negative total of its rewards (after the service fee) and
+    slippage in the accounting period (see `net_payout`).
 
     Only reported, as there is no overdrafts contract on Solana.
     """
@@ -219,10 +224,11 @@ def _native_recipient(row: Series) -> str:
 def solver_datum(
     row: Series, config: SolanaAccountingConfig, hodl_safes: DataFrame
 ) -> RewardAndPenaltyDatum:
-    """The EVM payout datum of a Solana solver.
+    """The rewards, slippage and COW recipients of a Solana solver, in the EVM payout datum.
 
-    The (EVM) reward target receives the COW. Native token transfers are marked with
-    `SOLANA_NATIVE_RECIPIENT`, they are made on Solana to the Solana reward target. The
+    Its EVM netting (`as_payouts`) is not used, see `net_payout`. The (EVM) reward target
+    receives the COW. The recipient of native token transfers is not an EVM address,
+    `SOLANA_NATIVE_RECIPIENT` is a placeholder for it. The
     solver address of the datum is only used in log messages; Solana solver addresses are
     not EVM addresses, so the reward target is used instead.
     """
@@ -267,32 +273,40 @@ def exchange_rate_native_to_cow(data_per_solver: DataFrame) -> Fraction:
     return Fraction(1 / rate)
 
 
-def payout_with_overdraft(
-    datum: RewardAndPenaltyDatum, rate: Fraction
-) -> tuple[list[Transfer], int]:
-    """Transfers and overdraft (in lamports) of one solver, as in the dbt models of Solana.
+def total_reward_cow(datum: RewardAndPenaltyDatum) -> int:
+    """Performance, consistency and quote rewards in COW atoms, after the service fee.
 
-    If slippage and rewards are not negative in total, the transfers are the EVM ones
-    (`as_payouts`). Otherwise the quote rewards (after the service fee) are not paid but
-    count against the negative total, at their value in SOL (`rate` is COW atoms per
-    lamport): what remains negative is the overdraft, and nothing is paid. If the quote
-    rewards are worth more than the negative total, the rest is paid in COW.
+    The service fee is taken from the sum of the rewards, and only if it is positive.
     """
-    if not datum.is_overdraft():
-        return datum.as_payouts(), 0
-    quote_reward_cow = int(datum.reward_scaling() * datum.quote_reward_cow)
-    total_lamports = int(datum.total_outgoing_eth()) + int(quote_reward_cow / rate)
-    if total_lamports < 0:
-        return [], -total_lamports
-    remaining_cow = int(total_lamports * rate)
-    return (datum.cow_transfers(remaining_cow) if remaining_cow > 0 else []), 0
+    reward = (
+        datum.primary_reward_cow + datum.consistency_reward_cow + datum.quote_reward_cow
+    )
+    return int(datum.reward_scaling() * reward) if reward > 0 else reward
+
+
+def net_payout(datum: RewardAndPenaltyDatum, rate: Fraction) -> tuple[int, int, int]:
+    """Payout in lamports, payout in COW atoms and overdraft in lamports of one solver.
+
+    `rate` is the number of COW atoms per lamport. Rewards are paid in COW and slippage in
+    SOL. If one of them is negative, it is converted and reduces the other one. If they are
+    negative in total, nothing is paid and the total is the overdraft.
+    """
+    reward_cow = total_reward_cow(datum)
+    slippage = datum.slippage_eth
+    balance = reward_cow / rate + slippage  # in lamports, exact
+    if balance < 0:
+        return 0, 0, int(-balance)
+    if reward_cow < 0:
+        return int(balance), 0, 0
+    if slippage < 0:
+        return 0, int(reward_cow + slippage * rate), 0
+    return slippage, reward_cow, 0
 
 
 def merge_cow_transfers(transfers: list[Transfer], min_cow: int) -> list[Transfer]:
     """The COW transfers of one solver, one per recipient, as in the dbt models of Solana.
 
-    The quote rewards and the other rewards (and their HODL shares) are added up per
-    recipient. The minimum transfer applies to the total of the solver: if it is below,
+    The minimum transfer applies to the total of the solver: if it is below,
     nothing is paid, otherwise every part is paid, also a HODL share below the minimum. (On
     EVM, the minimum applies to each transfer separately.)
     """
@@ -316,11 +330,11 @@ def compute_solver_payouts(  # pylint: disable=too-many-locals
     config: SolanaAccountingConfig,
     hodl_safes: DataFrame,
 ) -> SolanaPeriodPayouts:
-    """Transfers and overdrafts of all solvers, computed as on EVM.
+    """Transfers and overdrafts of all solvers, see `net_payout`.
 
     SOL transfers below the minimum are dropped; COW transfers are merged per recipient and
     dropped if their total is below the minimum (see `merge_cow_transfers`). Overdrafts are
-    computed as in the dbt models (see `payout_with_overdraft`) and only reported.
+    only reported.
     """
     rate = exchange_rate_native_to_cow(data_per_solver)
     native_transfers: list[SolanaTransfer] = []
@@ -334,14 +348,10 @@ def compute_solver_payouts(  # pylint: disable=too-many-locals
             solver
         ), f"Invalid solver_base58 {solver!r} for solver {row.get('solver_name')}"
         datum = solver_datum(row, config, hodl_safes)
-        transfers, new_overdraft = payout_with_overdraft(datum, rate)
+        native_lamports, cow_atoms, new_overdraft = net_payout(datum, rate)
 
         native_recipient = _native_recipient(row)
-        native_lamports = sum(t.amount_wei for t in transfers if t.token is None)
-        assert all(
-            t.recipient == SOLANA_NATIVE_RECIPIENT for t in transfers if t.token is None
-        )
-        solver_cow = [t for t in transfers if t.token is not None]
+        solver_cow = datum.cow_transfers(cow_atoms) if cow_atoms > 0 else []
 
         if native_lamports >= config.min_native_token_transfer:
             native_transfers.append(
@@ -505,16 +515,20 @@ def summarize_solana_payouts(
             return 0.0
         return float(pd.to_numeric(frame[column]).fillna(0).sum())
 
-    service_fee = float(config.service_fee_factor) * sum(
-        (
-            pd.to_numeric(data_per_solver[column]).fillna(0)
-            * data_per_solver["service_fee_enabled"].fillna(False).astype(bool)
-        ).sum()
+    # as in `total_reward_cow`: on the sum of the rewards of a solver, if it is positive
+    rewards_cow = sum(
+        pd.to_numeric(data_per_solver[column]).fillna(0)
         for column in [
             "sum_batch_reward_cow",
             "consistency_reward_cow",
             "sum_quote_reward_cow",
         ]
+    )
+    service_fee = float(config.service_fee_factor) * float(
+        (
+            rewards_cow.clip(lower=0)
+            * data_per_solver["service_fee_enabled"].fillna(False).astype(bool)
+        ).sum()
     )
     total_sol = sum(t.amount_lamports for t in payouts.native_transfers + fee_transfers)
     total_cow = sum(t.amount_wei for t in payouts.cow_transfers)

@@ -656,11 +656,10 @@ class SolanaAccountingConfig:
     EVM machinery (Safe multisends, overdrafts contract), and adding it to the enum would
     shift the default mainnet nonce modifiers of all other networks.
 
-    Payouts follow the EVM logic: rewards are paid in COW on mainnet (proposed to the mainnet
-    payouts Safe, like the COW transfers of the EVM networks), slippage and protocol/partner
-    fees in SOL on Solana (proposed to the Squads multisig). Overdrafts are computed as in
-    the dbt models of Solana (quote rewards count against them) and, as there is no overdrafts
-    contract on Solana, only reported.
+    Payouts are computed as in the dbt models of Solana: rewards are paid in COW on mainnet
+    (proposed to the mainnet payouts Safe, like the COW transfers of the EVM networks),
+    slippage and protocol/partner fees in SOL on Solana (proposed to the Squads multisig).
+    As there is no overdrafts contract on Solana, overdrafts are only reported.
     """
 
     # pylint: disable=too-many-instance-attributes
