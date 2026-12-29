@@ -13,10 +13,11 @@ from web3 import Web3
 # TODO - following this issue: https://github.com/ethereum/web3.py/issues/3017
 from web3.contract import Contract
 
-from src.config import IOConfig
 from src.logger import set_log
 
-ABI_PATH = IOConfig.from_env().project_root_dir / Path("src/abis")
+# Resolved directly (instead of via IOConfig) so that importing this module does not
+# require NETWORK to be one of the EVM networks, e.g. for the Solana payout script.
+ABI_PATH = Path(__file__).parent
 
 log = set_log(__name__)
 
